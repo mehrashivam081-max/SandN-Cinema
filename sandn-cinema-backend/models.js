@@ -446,8 +446,11 @@ const qrSessionSchema = new mongoose.Schema({
         lastNotifiedAt: { type: Date, default: null },
         reminderCount: { type: Number, default: 0 }
     }],
+    rekognitionCollectionId: { type: String, default: '' }, // AWS Rekognition collection for fast face search
     uploadedPhotos: [{
         url: String, // Photo URL
+        photoKey: { type: String, default: '' }, // ExternalImageId-safe key (e.g. p_<ts>_<i>)
+        indexed: { type: Boolean, default: false }, // true once faces are indexed in the Rekognition collection
         uploadedAt: { type: Date, default: Date.now }
     }],
     createdAt: { type: Date, default: Date.now }

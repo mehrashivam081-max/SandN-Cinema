@@ -270,7 +270,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                 mobile: scanMobile,
                 sessionId: activeSessionId || undefined
             }, {
-                timeout: 10000, // 10 second timeout
+                timeout: 45000, // 45 second timeout (QR collection search + regular fallback)
                 headers: {
                     'Content-Type': 'application/json'
                 }

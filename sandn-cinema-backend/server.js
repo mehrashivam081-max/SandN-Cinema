@@ -1229,6 +1229,137 @@ const downloadImageFromUrl = async (url) => {
     }
 };
 
+// 🎭 Ensure an AWS Rekognition collection exists for a QR session (returns CollectionId)
+const ensureQrCollection = async (sessionId) => {
+    const collectionId = `snevio_qr_${sessionId}`;
+    try {
+        await rekognition.createCollection({ CollectionId: collectionId }).promise();
+        console.log(`✅ Created Rekognition collection: ${collectionId}`);
+    } catch (err) {
+        if (err.code !== 'ResourceAlreadyExistsException') throw err;
+    }
+    return collectionId;
+};
+
+// 🎭 Index faces for newly uploaded QR photos in the background (batches of 5)
+const indexQrSessionPhotos = async (sessionId, collectionId, photos) => {
+    const CONCURRENCY = 5;
+    for (let i = 0; i < photos.length; i += CONCURRENCY) {
+        const batch = photos.slice(i, i + CONCURRENCY);
+        await Promise.all(batch.map(async ({ photoKey, url }) => {
+            try {
+                const photoBuffer = await downloadImageFromUrl(url);
+                if (!photoBuffer) {
+                    console.log(`⏭️ Skipping face indexing (download failed): ${url}`);
+                    return;
+                }
+                await rekognition.indexFaces({
+                    CollectionId: collectionId,
+                    Image: { Bytes: photoBuffer },
+                    ExternalImageId: photoKey
+                }).promise();
+                await QrSession.updateOne(
+                    { sessionId, 'uploadedPhotos.photoKey': photoKey },
+                    { $set: { 'uploadedPhotos.$.indexed': true } }
+                );
+                console.log(`✅ Indexed faces for ${photoKey}`);
+            } catch (err) {
+                console.error(`❌ Failed to index faces for ${photoKey}:`, err.message);
+            }
+        }));
+    }
+};
+
+// 🎭 Scan one QR session: Rekognition Collection search (1 API call) with compareFaces fallback
+const scanQrSessionFaces = async (session, selfieBuffer) => {
+    const matches = [];
+    let processed = 0;
+    const photos = session.uploadedPhotos || [];
+    if (photos.length === 0) return { matches, processed };
+
+    const indexedPhotos = photos.filter(p => p.indexed && p.photoKey);
+    let collectionCoveredKeys = new Set();
+
+    // Fast path: single SearchFacesByImage call against the session's collection
+    if (session.rekognitionCollectionId && indexedPhotos.length > 0) {
+        try {
+            const searchResult = await rekognition.searchFacesByImage({
+                CollectionId: session.rekognitionCollectionId,
+                Image: { Bytes: selfieBuffer },
+                FaceMatchThreshold: 85,
+                MaxFaces: 100
+            }).promise();
+
+            // Dedupe ExternalImageIds, keeping the best similarity per photo
+            const bestByKey = new Map();
+            for (const faceMatch of searchResult.FaceMatches || []) {
+                const key = faceMatch.Face && faceMatch.Face.ExternalImageId;
+                if (!key) continue;
+                const similarity = faceMatch.Similarity || 0;
+                if (!bestByKey.has(key) || bestByKey.get(key) < similarity) {
+                    bestByKey.set(key, similarity);
+                }
+            }
+
+            for (const [key, similarity] of bestByKey) {
+                const photo = photos.find(p => p.photoKey === key);
+                if (!photo) continue;
+                matches.push({
+                    url: photo.url,
+                    folderName: session.title,
+                    sessionTitle: session.title,
+                    confidence: Math.round(similarity),
+                    sessionId: session.sessionId,
+                    sessionTitle: session.title
+                });
+            }
+            collectionCoveredKeys = new Set(indexedPhotos.map(p => p.photoKey));
+            processed += indexedPhotos.length;
+            console.log(`⚡ Collection search ${session.sessionId}: ${bestByKey.size} photo matches`);
+        } catch (err) {
+            console.error(`❌ SearchFacesByImage failed for ${session.sessionId}, using compareFaces fallback:`, err.message);
+        }
+    }
+
+    // Fallback: compareFaces for photos not covered by the collection search
+    // (legacy sessions without a collection, still-indexing photos, or search errors)
+    const fallbackPhotos = photos.filter(p => !collectionCoveredKeys.has(p.photoKey));
+    const CONCURRENCY = 5;
+    for (let i = 0; i < fallbackPhotos.length; i += CONCURRENCY) {
+        const batch = fallbackPhotos.slice(i, i + CONCURRENCY);
+        const results = await Promise.all(batch.map(async (photo) => {
+            try {
+                const photoBuffer = await downloadImageFromUrl(photo.url);
+                if (!photoBuffer) return null;
+                const compareResult = await rekognition.compareFaces({
+                    SourceImage: { Bytes: selfieBuffer },
+                    TargetImage: { Bytes: photoBuffer },
+                    SimilarityThreshold: 85
+                }).promise();
+                if (compareResult.FaceMatches && compareResult.FaceMatches.length > 0) {
+                    const similarity = compareResult.FaceMatches[0].Similarity;
+                    console.log(`✅ Match found: ${photo.url} - Similarity: ${similarity}%`);
+                    return {
+                        url: photo.url,
+                        folderName: session.title,
+                        sessionTitle: session.title,
+                        confidence: Math.round(similarity),
+                        sessionId: session.sessionId,
+                        sessionTitle: session.title
+                    };
+                }
+            } catch (err) {
+                console.error(`❌ Error processing QR photo ${photo.url}:`, err.message);
+            }
+            return null;
+        }));
+        for (const r of results) if (r) matches.push(r);
+        processed += batch.length;
+    }
+
+    return { matches, processed };
+};
+
 // 🚀 NEW API: GENERATE DIRECT UPLOAD SIGNATURE (For 12GB+ Files on Cloudinary/AWS)
 app.post('/api/auth/generate-upload-signature', authenticateToken, async (req, res) => {
     try {
@@ -5320,6 +5451,7 @@ app.post('/api/face-scan', async (req, res) => {
         }
 
         // Step 2: Determine photo scope (QR Session or Regular)
+        const qrSessionsToScan = [];
         let allPhotoUrls = [];
         let useQrSession = false;
 
@@ -5327,7 +5459,7 @@ app.post('/api/face-scan', async (req, res) => {
             // QR Session Mode: Only scan photos from this specific session
             console.log(`🎯 QR Session Mode: Scanning session ${sessionId}`);
             const session = await QrSession.findOne({ sessionId });
-            
+
             if (!session) {
                 return res.json({ success: false, message: 'Invalid session ID' });
             }
@@ -5341,15 +5473,8 @@ app.post('/api/face-scan', async (req, res) => {
             }
 
             useQrSession = true;
-            allPhotoUrls = session.uploadedPhotos.map(photo => ({
-                url: photo.url,
-                folderName: session.title,
-                sessionTitle: session.title,
-                sessionId: session.sessionId,
-                isQrSession: true
-            }));
-
-            console.log(`📸 Found ${allPhotoUrls.length} photos in QR session`);
+            qrSessionsToScan.push(session);
+            console.log(`📸 Found ${session.uploadedPhotos.length} photos in QR session`);
         } else if (mobile) {
             // Auto-detect user's active QR sessions
             console.log(`🔍 Auto-detecting QR sessions for user ${mobile}`);
@@ -5359,18 +5484,10 @@ app.post('/api/face-scan', async (req, res) => {
                 expiresAt: { $gt: new Date() }
             }).lean();
 
-            for (const session of activeSessions) {
-                const sessionPhotos = session.uploadedPhotos.map(photo => ({
-                    url: photo.url,
-                    folderName: session.title,
-                    sessionTitle: session.title,
-                    sessionId: session.sessionId,
-                    isQrSession: true
-                }));
-                allPhotoUrls.push(...sessionPhotos);
-            }
+            qrSessionsToScan.push(...activeSessions);
             useQrSession = activeSessions.length > 0;
-            console.log(`📸 Found ${allPhotoUrls.length} photos across ${activeSessions.length} active QR sessions`);
+            const qrPhotoCount = activeSessions.reduce((sum, s) => sum + (s.uploadedPhotos ? s.uploadedPhotos.length : 0), 0);
+            console.log(`📸 Found ${qrPhotoCount} photos across ${activeSessions.length} active QR sessions`);
         }
 
         // Regular mode - query User/Studio uploadedData.
@@ -5423,7 +5540,7 @@ app.post('/api/face-scan', async (req, res) => {
         }
 
         // Check if any photos exist in database
-        if (allPhotoUrls.length === 0) {
+        if (allPhotoUrls.length === 0 && qrSessionsToScan.length === 0) {
             console.log('⚠️  No photos found in database to compare against');
             return res.json({
                 success: true,
@@ -5435,59 +5552,66 @@ app.post('/api/face-scan', async (req, res) => {
             });
         }
 
-        // Limit to 50 photos for MVP testing (most recent)
-        const photosToProcess = allPhotoUrls.slice(0, 50);
-        console.log(`🔍 Processing ${photosToProcess.length} photos for face comparison`);
-
         const matchedPhotos = [];
         let processedCount = 0;
 
         // Similarity threshold: 85% for QR session photos (privacy), 70% for regular photos
         console.log(`🎯 Using similarity threshold: 85% for QR session photos, 70% for regular photos`);
 
-        // Step 3: Compare selfie face with each photo
-        for (const photo of photosToProcess) {
+        // Step 3a: Scan QR sessions (Rekognition Collections fast path + compareFaces fallback)
+        for (const session of qrSessionsToScan) {
             try {
-                // Download image from URL
-                const photoBuffer = await downloadImageFromUrl(photo.url);
-
-                if (!photoBuffer) {
-                    console.log(`⏭️  Skipping failed download: ${photo.url}`);
-                    processedCount++;
-                    continue;
-                }
-
-                // Compare faces using AWS Rekognition
-                const compareParams = {
-                    SourceImage: { Bytes: selfieBuffer },
-                    TargetImage: { Bytes: photoBuffer },
-                    SimilarityThreshold: photo.isQrSession ? 85 : 70
-                };
-
-                const compareResult = await rekognition.compareFaces(compareParams).promise();
-
-                if (compareResult.FaceMatches && compareResult.FaceMatches.length > 0) {
-                    const similarity = compareResult.FaceMatches[0].Similarity;
-                    console.log(`✅ Match found: ${photo.url} - Similarity: ${similarity}%`);
-
-                    matchedPhotos.push({
-                        url: photo.url,
-                        folderName: photo.folderName,
-                        subFolderName: photo.subFolderName || '',
-                        confidence: Math.round(similarity),
-                        sessionId: photo.sessionId || null,
-                        sessionTitle: photo.sessionTitle || null
-                    });
-                }
-
-                processedCount++;
-                if (processedCount % 10 === 0) {
-                    console.log(`🔄 Processed ${processedCount}/${photosToProcess.length} photos`);
-                }
-            } catch (error) {
-                console.error(`❌ Error processing photo ${photo.url}:`, error.message);
-                processedCount++;
+                const result = await scanQrSessionFaces(session, selfieBuffer);
+                matchedPhotos.push(...result.matches);
+                processedCount += result.processed;
+            } catch (err) {
+                console.error(`❌ Error scanning QR session ${session.sessionId}:`, err.message);
             }
+        }
+
+        // Step 3b: Compare selfie face with each regular photo (batches of 5)
+        const photosToProcess = allPhotoUrls.slice(0, 50);
+        console.log(`🔍 Processing ${photosToProcess.length} regular photos for face comparison`);
+        const REGULAR_CONCURRENCY = 5;
+        for (let i = 0; i < photosToProcess.length; i += REGULAR_CONCURRENCY) {
+            const batch = photosToProcess.slice(i, i + REGULAR_CONCURRENCY);
+            const results = await Promise.all(batch.map(async (photo) => {
+                try {
+                    // Download image from URL
+                    const photoBuffer = await downloadImageFromUrl(photo.url);
+
+                    if (!photoBuffer) {
+                        console.log(`⏭️  Skipping failed download: ${photo.url}`);
+                        return null;
+                    }
+
+                    // Compare faces using AWS Rekognition
+                    const compareResult = await rekognition.compareFaces({
+                        SourceImage: { Bytes: selfieBuffer },
+                        TargetImage: { Bytes: photoBuffer },
+                        SimilarityThreshold: 70
+                    }).promise();
+
+                    if (compareResult.FaceMatches && compareResult.FaceMatches.length > 0) {
+                        const similarity = compareResult.FaceMatches[0].Similarity;
+                        console.log(`✅ Match found: ${photo.url} - Similarity: ${similarity}%`);
+                        return {
+                            url: photo.url,
+                            folderName: photo.folderName,
+                            subFolderName: photo.subFolderName || '',
+                            confidence: Math.round(similarity),
+                            sessionId: null,
+                            sessionTitle: null
+                        };
+                    }
+                } catch (error) {
+                    console.error(`❌ Error processing photo ${photo.url}:`, error.message);
+                }
+                return null;
+            }));
+            for (const r of results) if (r) matchedPhotos.push(r);
+            processedCount += batch.length;
+            console.log(`🔄 Processed ${processedCount} photos so far`);
         }
 
         // Sort by confidence (highest first)
@@ -5652,9 +5776,21 @@ app.post('/api/qr-session/:sessionId/upload', authenticateToken, async (req, res
             return res.json({ success: false, message: 'Unauthorized. Only session creator can upload photos.' });
         }
 
-        // Add photos to session
-        const newPhotos = photoUrls.map(url => ({
+        // Ensure AWS Rekognition collection exists (best-effort — upload still works without it)
+        if (!session.rekognitionCollectionId) {
+            try {
+                session.rekognitionCollectionId = await ensureQrCollection(sessionId);
+            } catch (collectionErr) {
+                console.error(`⚠️ Failed to create Rekognition collection for ${sessionId}:`, collectionErr.message);
+            }
+        }
+
+        // Add photos to session (photoKey is ExternalImageId-safe: [a-zA-Z0-9_.\-:]+)
+        const baseKey = `p${Date.now().toString(36)}`;
+        const newPhotos = photoUrls.map((url, i) => ({
             url,
+            photoKey: `${baseKey}_${i}`,
+            indexed: false,
             uploadedAt: new Date()
         }));
 
@@ -5666,8 +5802,15 @@ app.post('/api/qr-session/:sessionId/upload', authenticateToken, async (req, res
         res.json({
             success: true,
             message: 'Photos uploaded successfully',
-            totalPhotos: session.uploadedPhotos.length
+            totalPhotos: session.uploadedPhotos.length,
+            indexing: !!session.rekognitionCollectionId
         });
+
+        // Background face indexing (fire-and-forget, batches of 5)
+        if (session.rekognitionCollectionId) {
+            indexQrSessionPhotos(sessionId, session.rekognitionCollectionId, newPhotos.map(p => ({ photoKey: p.photoKey, url: p.url })))
+                .catch(err => console.error(`❌ Background face indexing failed for ${sessionId}:`, err.message));
+        }
 
     } catch (error) {
         console.error('QR Session photo upload error:', error);
@@ -5824,6 +5967,16 @@ app.delete('/api/qr-session/:sessionId', authenticateToken, async (req, res) => 
         // Verify ownership (Studio owner or Admin)
         if (session.studioId !== req.user.mobile && req.user.role !== 'ADMIN' && req.user.role !== 'OWNER') {
             return res.json({ success: false, message: 'Unauthorized. Only session creator can delete this session.' });
+        }
+
+        // Best-effort cleanup of the AWS Rekognition collection
+        if (session.rekognitionCollectionId) {
+            try {
+                await rekognition.deleteCollection({ CollectionId: session.rekognitionCollectionId }).promise();
+                console.log(`🗑️ Deleted Rekognition collection: ${session.rekognitionCollectionId}`);
+            } catch (collectionErr) {
+                console.error(`⚠️ Failed to delete Rekognition collection ${session.rekognitionCollectionId}:`, collectionErr.message);
+            }
         }
 
         await QrSession.deleteOne({ sessionId });
