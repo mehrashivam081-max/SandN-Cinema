@@ -262,8 +262,13 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         setScanError(null);
 
         try {
+            let storedUserMobile = '';
+            try { storedUserMobile = JSON.parse(localStorage.getItem('user') || '{}')?.mobile || ''; } catch (e) {}
+            const scanMobile = syncUser?.mobile || user?.mobile || storedUserMobile || '';
             const response = await axios.post(`${API_ORIGIN}/api/face-scan`, {
-                selfieImage: capturedImage
+                selfieImage: capturedImage,
+                mobile: scanMobile,
+                sessionId: activeSessionId || undefined
             }, {
                 timeout: 10000, // 10 second timeout
                 headers: {

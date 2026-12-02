@@ -5345,7 +5345,8 @@ app.post('/api/face-scan', async (req, res) => {
                 url: photo.url,
                 folderName: session.title,
                 sessionTitle: session.title,
-                sessionId: session.sessionId
+                sessionId: session.sessionId,
+                isQrSession: true
             }));
 
             console.log(`📸 Found ${allPhotoUrls.length} photos in QR session`);
@@ -5358,23 +5359,24 @@ app.post('/api/face-scan', async (req, res) => {
                 expiresAt: { $gt: new Date() }
             }).lean();
 
-            if (activeSessions.length > 0) {
-                useQrSession = true;
-                for (const session of activeSessions) {
-                    const sessionPhotos = session.uploadedPhotos.map(photo => ({
-                        url: photo.url,
-                        folderName: session.title,
-                        sessionTitle: session.title,
-                        sessionId: session.sessionId
-                    }));
-                    allPhotoUrls.push(...sessionPhotos);
-                }
-                console.log(`📸 Found ${allPhotoUrls.length} photos across ${activeSessions.length} active QR sessions`);
+            for (const session of activeSessions) {
+                const sessionPhotos = session.uploadedPhotos.map(photo => ({
+                    url: photo.url,
+                    folderName: session.title,
+                    sessionTitle: session.title,
+                    sessionId: session.sessionId,
+                    isQrSession: true
+                }));
+                allPhotoUrls.push(...sessionPhotos);
             }
+            useQrSession = activeSessions.length > 0;
+            console.log(`📸 Found ${allPhotoUrls.length} photos across ${activeSessions.length} active QR sessions`);
         }
 
-        // Fallback: Regular mode - query User/Studio uploadedData
-        if (!useQrSession) {
+        // Regular mode - query User/Studio uploadedData.
+        // Skipped only when locked to a specific QR session; otherwise regular
+        // folder photos are always included alongside any QR session photos.
+        if (!sessionId) {
             console.log('📊 Regular Mode: Querying recent photos from database (last 3 months)...');
 
             const users = await User.find({}).select('mobile uploadedData name').lean();
@@ -5440,9 +5442,8 @@ app.post('/api/face-scan', async (req, res) => {
         const matchedPhotos = [];
         let processedCount = 0;
 
-        // Set similarity threshold: 85% for QR sessions (privacy), 70% for regular mode
-        const similarityThreshold = useQrSession ? 85 : 70;
-        console.log(`🎯 Using similarity threshold: ${similarityThreshold}%`);
+        // Similarity threshold: 85% for QR session photos (privacy), 70% for regular photos
+        console.log(`🎯 Using similarity threshold: 85% for QR session photos, 70% for regular photos`);
 
         // Step 3: Compare selfie face with each photo
         for (const photo of photosToProcess) {
@@ -5460,7 +5461,7 @@ app.post('/api/face-scan', async (req, res) => {
                 const compareParams = {
                     SourceImage: { Bytes: selfieBuffer },
                     TargetImage: { Bytes: photoBuffer },
-                    SimilarityThreshold: similarityThreshold
+                    SimilarityThreshold: photo.isQrSession ? 85 : 70
                 };
 
                 const compareResult = await rekognition.compareFaces(compareParams).promise();
