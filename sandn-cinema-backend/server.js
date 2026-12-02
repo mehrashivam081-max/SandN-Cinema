@@ -151,7 +151,8 @@ app.use((req, res, next) => {
     const skipRewrite = [
         '/api/face-scan',
         '/api/qr-session',
-        '/api/push'
+        '/api/push',
+        '/api/studio/'
     ];
     
     const shouldSkip = skipRewrite.some(path => req.path.startsWith(path));
@@ -1498,6 +1499,132 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
         console.error("🚨 CLOUD UPLOAD CRASHED!", error);
         if (req.file && req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); 
         res.status(500).json({ success: false, message: "Secure upload failed. Check logs." });
+    }
+});
+
+// ==============================================================
+// 🖼️ STUDIO MINI-WEBSITE PROFILE MEDIA UPLOAD (Plan-based cloud routing)
+// Reuses the SAME Super Admin cloud router as event/client uploads
+// ==============================================================
+app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('file'), async (req, res) => {
+    try {
+        if (!req.file) return res.status(400).json({ success: false, message: "No image file provided" });
+        if (!req.file.mimetype.startsWith('image/')) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: "Only image files are allowed for profile media" });
+        }
+
+        // 1. Find the logged-in studio (same robust lookup as PUT /api/studio/public-profile)
+        const rawId = req.user.mobile || req.user.email || '';
+        const cleanId = getCleanMobile(rawId);
+        const studioQuery = rawId.includes('@')
+            ? { email: cleanId.toLowerCase() }
+            : { mobile: { $in: Array.from(new Set([rawId, cleanId].filter(Boolean))) } };
+        const studio = await Studio.findOne(studioQuery).select('mobile email storagePlan allocatedStorageGB usedStorageGB activePlan');
+        if (!studio) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(404).json({ success: false, message: 'Studio account not found' });
+        }
+
+        const fileSizeGB = req.file.size / (1024 * 1024 * 1024);
+
+        // 2. 🛑 PLAN STORAGE QUOTA CHECK (same rules as proxy-upload)
+        const settings = await PlatformSetting.findOne({ settingId: 'GLOBAL' });
+        const defaultFreeAlloc = Number(settings?.cloudRouting?.defaultFreeStorageGB) || 5;
+        const isPaid = studio.storagePlan && studio.storagePlan !== 'FREE';
+        const allocated = studio.allocatedStorageGB || (isPaid ? 5 : defaultFreeAlloc);
+        const used = studio.usedStorageGB || 0;
+        if (used + fileSizeGB > allocated) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(403).json({ success: false, message: `Storage Limit Exceeded! You have used ${used.toFixed(2)}GB of your ${allocated}GB plan.` });
+        }
+
+        // 3. ☁️ Resolve cloud: plan-specific storageConfigId first, then Super Admin routing (paid/free), then active fallback
+        let overrideCloudId = null;
+        try {
+            const planId = studio.activePlan && studio.activePlan.id;
+            const planName = studio.activePlan && studio.activePlan.planName;
+            let planDoc = null;
+            if (planId && mongoose.Types.ObjectId.isValid(planId)) planDoc = await SubscriptionPlan.findById(planId);
+            if (!planDoc && planName) planDoc = await SubscriptionPlan.findOne({ planName });
+            if (planDoc && planDoc.storageConfigId && mongoose.Types.ObjectId.isValid(planDoc.storageConfigId)) overrideCloudId = planDoc.storageConfigId;
+        } catch (planErr) { /* plan lookup is best-effort, router has fallbacks */ }
+
+        const activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user.mobile, req.user.role, null, overrideCloudId);
+
+        if (!activeCloud) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: "No active cloud storage configured. Ask Super Admin to set one up." });
+        }
+
+        // 4. Validate credentials for the resolved provider (clear errors instead of 500)
+        const creds = activeCloud.credentials || {};
+        if (activeCloud.provider === 'CUSTOM') {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: 'Cloud provider "CUSTOM" is not supported for profile media uploads.' });
+        }
+        const missing = [];
+        if (activeCloud.provider === 'CLOUDINARY') {
+            ['cloudName', 'apiKey', 'apiSecret'].forEach(k => { if (!creds[k]) missing.push(k); });
+        } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(activeCloud.provider)) {
+            ['apiKey', 'apiSecret', 'bucketName'].forEach(k => { if (!creds[k]) missing.push(k); });
+        } else if (activeCloud.provider === 'IMGBB') {
+            if (!creds.apiKey) missing.push('apiKey');
+        } else if (activeCloud.provider === 'MEGA') {
+            if (!creds.apiKey || !creds.apiSecret) missing.push('apiKey/apiSecret');
+        } else {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: `Cloud provider "${activeCloud.provider}" is not supported for profile media uploads.` });
+        }
+        if (missing.length > 0) {
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: `Cloud "${activeCloud.nickname || activeCloud.provider}" is missing credentials: ${missing.join(', ')}. Please update it in Super Admin settings.` });
+        }
+
+        // 5. Upload to the assigned cloud (no watermark, clean profile folder)
+        const safeName = (req.file.originalname || 'image').replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '');
+        const profileFolder = `snevio_vault/mini-site/${(studio.mobile || 'studio').toString().replace(/\D/g, '').slice(-10)}`;
+        let uploadedUrl = '';
+
+        if (activeCloud.provider === 'CLOUDINARY') {
+            cloudinary.config({ cloud_name: creds.cloudName, api_key: creds.apiKey, api_secret: creds.apiSecret });
+            uploadedUrl = await new Promise((resolve, reject) => {
+                const stream = cloudinary.uploader.upload_stream(
+                    { resource_type: 'auto', chunk_size: 8000000, folder: profileFolder },
+                    (error, result) => { if (result) resolve(result.secure_url); else reject(error); }
+                );
+                fs.createReadStream(req.file.path).pipe(stream);
+            });
+        } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(activeCloud.provider)) {
+            const s3 = new AWS.S3({
+                accessKeyId: creds.apiKey, secretAccessKey: creds.apiSecret, region: creds.region || 'us-east-1', signatureVersion: 'v4',
+                endpoint: activeCloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (activeCloud.provider === 'CLOUDFLARE_R2' ? creds.cloudName : undefined)
+            });
+            uploadedUrl = (await s3.upload({ Bucket: creds.bucketName, Key: `${profileFolder}/${Date.now()}_${safeName}`, Body: fs.createReadStream(req.file.path), ACL: 'public-read', ContentType: req.file.mimetype }).promise()).Location;
+        } else if (activeCloud.provider === 'IMGBB') {
+            const base64Data = fs.readFileSync(req.file.path, { encoding: 'base64' });
+            const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${creds.apiKey}`, new URLSearchParams({ image: base64Data }));
+            uploadedUrl = imgbbRes.data.data.url;
+        } else {
+            const originalBuffer = fs.readFileSync(req.file.path);
+            const megaStorage = await new Storage({ email: creds.apiKey, password: creds.apiSecret }).ready;
+            uploadedUrl = await (await megaStorage.upload(safeName, originalBuffer).complete).link();
+        }
+
+        // 6. Update storage usage (cloud + studio) and cleanup temp file
+        activeCloud.usedStorageGB = parseFloat((activeCloud.usedStorageGB + fileSizeGB).toFixed(4));
+        await activeCloud.save();
+        await Studio.updateOne({ mobile: studio.mobile }, { $inc: { usedStorageGB: fileSizeGB } }, { strict: false });
+
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+
+        console.log(`🖼️ Mini-Website media uploaded via ${activeCloud.provider} (${activeCloud.nickname}) for studio ${studio.mobile}`);
+        res.json({ success: true, url: uploadedUrl, provider: activeCloud.provider });
+
+    } catch (error) {
+        console.error("🚨 Profile Media Upload Error:", error);
+        if (req.file && req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        res.status(500).json({ success: false, message: error.message || "Profile media upload failed" });
     }
 });
 
@@ -3135,21 +3262,58 @@ app.post('/api/auth/view-feed-post', async (req, res) => {
     }
 });
 
+// Safe publicProfile merger: older studios without the field get clean defaults, never crash
+const getSafePublicProfile = (raw) => {
+    const r = (raw && typeof raw === 'object') ? raw : {};
+    const social = (r.socialLinks && typeof r.socialLinks === 'object') ? r.socialLinks : {};
+    const vis = (r.visibility && typeof r.visibility === 'object') ? r.visibility : {};
+    return {
+        tagline: typeof r.tagline === 'string' ? r.tagline : '',
+        bio: typeof r.bio === 'string' ? r.bio : '',
+        coverImage: typeof r.coverImage === 'string' ? r.coverImage : '',
+        city: typeof r.city === 'string' ? r.city : '',
+        mapsUrl: typeof r.mapsUrl === 'string' ? r.mapsUrl : '',
+        whatsappNumber: typeof r.whatsappNumber === 'string' ? r.whatsappNumber : '',
+        socialLinks: {
+            instagram: typeof social.instagram === 'string' ? social.instagram : '',
+            youtube: typeof social.youtube === 'string' ? social.youtube : '',
+            website: typeof social.website === 'string' ? social.website : '',
+            externalPortfolio: typeof social.externalPortfolio === 'string' ? social.externalPortfolio : ''
+        },
+        services: Array.isArray(r.services) ? r.services.filter(s => s && typeof s === 'object').slice(0, 30).map(s => ({ title: String(s.title || ''), price: String(s.price || '') })) : [],
+        portfolioImages: Array.isArray(r.portfolioImages) ? r.portfolioImages.filter(u => typeof u === 'string' && u.trim()).slice(0, 12) : [],
+        visibility: {
+            showBio: vis.showBio !== false,
+            showActivity: vis.showActivity !== false,
+            showPortfolio: vis.showPortfolio !== false,
+            showServices: vis.showServices !== false,
+            showContactButtons: vis.showContactButtons !== false,
+            showSocialLinks: vis.showSocialLinks !== false
+        }
+    };
+};
+
 // ==========================================
 // 🌐 24.5 STUDIO MINI-WEBSITE API (THE TRAP)
 // ==========================================
 app.get('/api/auth/studio-page/:studioName', async (req, res) => {
     try {
-        // 1. URL se Studio ka naam nikalo (Spaces aur special characters theek karke)
-        const searchName = decodeURIComponent(req.params.studioName).replace(/-/g, ' ');
+        // 1. URL se Studio ka naam nikalo — leading/trailing hyphens/spaces strip karo
+        const rawParam = decodeURIComponent(req.params.studioName);
+        const searchName = rawParam.replace(/-/g, ' ').replace(/^\s+|\s+$/g, '').replace(/\s+/g, ' ');
+        if (!searchName) {
+            return res.json({ success: false, message: "Studio not found! Make sure the link is correct." });
+        }
+        const escapedName = searchName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const nameRegex = new RegExp(`^\\s*${escapedName}\\s*$`, 'i');
 
-        // 2. Database me Studio ko dhundo (Case insensitive)
+        // 2. Database me Studio ko dhundo (trailing spaces in DB names also match)
         const studio = await Studio.findOne({ 
             $or: [ 
-                { studioName: new RegExp(`^${searchName}$`, 'i') }, 
-                { ownerName: new RegExp(`^${searchName}$`, 'i') } 
+                { studioName: nameRegex }, 
+                { ownerName: nameRegex } 
             ] 
-        }).select('studioName ownerName location email portfolioUrl profileImage isFeedApproved mobile');
+        }).select('studioName ownerName location email portfolioUrl profileImage isFeedApproved mobile publicProfile');
 
         if (!studio) {
             return res.json({ success: false, message: "Studio not found! Make sure the link is correct." });
@@ -3162,16 +3326,74 @@ app.get('/api/auth/studio-page/:studioName', async (req, res) => {
             success: true, 
             studio: {
                 studioName: studio.studioName || studio.ownerName,
-                location: studio.location || 'India',
+                location: (typeof studio.location === 'string' && studio.location) ? studio.location : '',
                 email: studio.email,
                 profileImage: studio.profileImage,
-                isVerified: studio.isFeedApproved
+                isVerified: studio.isFeedApproved,
+                publicProfile: getSafePublicProfile(studio.publicProfile)
             },
             posts: posts 
         });
     } catch (err) {
         console.error("Studio Page Error:", err);
         res.status(500).json({ success: false, message: "Server Error loading studio profile." });
+    }
+});
+
+// ==========================================
+// 🌐 24.6 STUDIO PUBLIC PROFILE — SAVE (Mini-Website Manager)
+// ==========================================
+const ppCleanStr = (v, max = 1000) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+app.put('/api/studio/public-profile', authenticateToken, async (req, res) => {
+    try {
+        const rawId = req.user.mobile || req.user.email || '';
+        const cleanId = getCleanMobile(rawId);
+        const studioQuery = rawId.includes('@')
+            ? { email: cleanId.toLowerCase() }
+            : { mobile: { $in: Array.from(new Set([rawId, cleanId].filter(Boolean))) } };
+        const studio = await Studio.findOne(studioQuery);
+        if (!studio) return res.json({ success: false, message: 'Studio account not found' });
+
+        const incoming = (req.body && (req.body.publicProfile || req.body)) || {};
+        const socialIn = incoming.socialLinks || {};
+        const visIn = incoming.visibility || {};
+        const servicesIn = Array.isArray(incoming.services) ? incoming.services : [];
+        const portfolioIn = Array.isArray(incoming.portfolioImages) ? incoming.portfolioImages : [];
+
+        studio.publicProfile = {
+            tagline: ppCleanStr(incoming.tagline, 160),
+            bio: ppCleanStr(incoming.bio, 1500),
+            coverImage: ppCleanStr(incoming.coverImage, 1000),
+            city: ppCleanStr(incoming.city, 120),
+            mapsUrl: ppCleanStr(incoming.mapsUrl, 1000),
+            whatsappNumber: ppCleanStr(incoming.whatsappNumber, 20),
+            socialLinks: {
+                instagram: ppCleanStr(socialIn.instagram, 500),
+                youtube: ppCleanStr(socialIn.youtube, 500),
+                website: ppCleanStr(socialIn.website, 500),
+                externalPortfolio: ppCleanStr(socialIn.externalPortfolio, 1000)
+            },
+            services: servicesIn.slice(0, 30).map(s => ({
+                title: ppCleanStr(s && s.title, 120),
+                price: ppCleanStr(s && s.price, 120)
+            })).filter(s => s.title || s.price),
+            portfolioImages: portfolioIn.filter(u => typeof u === 'string' && u.trim()).slice(0, 12).map(u => u.trim()),
+            visibility: {
+                showBio: visIn.showBio !== false,
+                showActivity: visIn.showActivity !== false,
+                showPortfolio: visIn.showPortfolio !== false,
+                showServices: visIn.showServices !== false,
+                showContactButtons: visIn.showContactButtons !== false,
+                showSocialLinks: visIn.showSocialLinks !== false
+            }
+        };
+
+        await studio.save();
+        res.json({ success: true, message: 'Public profile updated!', publicProfile: studio.publicProfile });
+    } catch (err) {
+        console.error('Public Profile Save Error:', err);
+        res.status(500).json({ success: false, message: 'Server error saving public profile.' });
     }
 });
 

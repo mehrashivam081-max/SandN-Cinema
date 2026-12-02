@@ -105,6 +105,32 @@ const studioSchema = new mongoose.Schema({
     planExpiryDate: { type: Date, default: null },    // When the current plan expires
     autoDowngradeToFree: { type: Boolean, default: true }, // If true, CRON job will reset plan on expiry
 
+    // Public mini-website profile (safe defaults for older studios)
+    publicProfile: {
+        tagline: { type: String, default: '' },
+        bio: { type: String, default: '' },
+        coverImage: { type: String, default: '' },
+        city: { type: String, default: '' },
+        mapsUrl: { type: String, default: '' },
+        whatsappNumber: { type: String, default: '' },
+        socialLinks: {
+            instagram: { type: String, default: '' },
+            youtube: { type: String, default: '' },
+            website: { type: String, default: '' },
+            externalPortfolio: { type: String, default: '' }
+        },
+        services: [{ title: String, price: String }],
+        portfolioImages: { type: [String], default: [] },
+        visibility: {
+            showBio: { type: Boolean, default: true },
+            showActivity: { type: Boolean, default: true },
+            showPortfolio: { type: Boolean, default: true },
+            showServices: { type: Boolean, default: true },
+            showContactButtons: { type: Boolean, default: true },
+            showSocialLinks: { type: Boolean, default: true }
+        }
+    },
+
     otp: String,
     otpExpires: Date,
     joinedDate: { type: Date, default: Date.now }
