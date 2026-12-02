@@ -13,6 +13,8 @@ import QRScannerModal from '../components/QRScannerModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE;
 const SERVER_URL = import.meta.env.VITE_SERVER_URL;
+// 🌐 Production (GitHub Pages) → live Render backend origin; dev → '' so the Vite proxy hits localhost:5000
+const API_ORIGIN = import.meta.env.PROD ? (SERVER_URL || '').replace(/\/+$/, '') : '';
 
 // ✅ SUPER TOKEN GRABBER: Ye token ko securely fetch karega
 const getValidToken = () => {
@@ -254,14 +256,13 @@ const UserDashboard = ({ user, userData, onLogout }) => {
 
         console.log('🚀 Submitting face scan to backend...');
         console.log('📸 Image size (base64):', capturedImage.length, 'characters');
-        console.log('📡 Using relative path:', '/api/face-scan');
-        console.log('📡 Will be proxied to:', 'http://localhost:5000/api/face-scan');
+        console.log('📡 Face scan endpoint:', `${API_ORIGIN}/api/face-scan`);
 
         setIsScanning(true);
         setScanError(null);
 
         try {
-            const response = await axios.post('/api/face-scan', {
+            const response = await axios.post(`${API_ORIGIN}/api/face-scan`, {
                 selfieImage: capturedImage
             }, {
                 timeout: 10000, // 10 second timeout
@@ -346,7 +347,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         if (!activeSessionId || faceSelected.length === 0 || faceSaving) return;
         setFaceSaving(true);
         try {
-            const res = await axios.post(`/api/qr-session/${activeSessionId}/save-to-folder`, { photoUrls: faceSelected, mobile: syncUser.mobile }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
+            const res = await axios.post(`${API_ORIGIN}/api/qr-session/${activeSessionId}/save-to-folder`, { photoUrls: faceSelected, mobile: syncUser.mobile }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
             if (res.data && res.data.success) {
                 const savedUrls = res.data.savedUrls || [];
                 if (savedUrls.length) {
@@ -558,7 +559,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
 
     useEffect(() => {
         let cancelled = false;
-        axios.get('/api/qr-session/live-events').then(res => {
+        axios.get(`${API_ORIGIN}/api/qr-session/live-events`).then(res => {
             if (cancelled) return;
             if (res.data && res.data.success && Array.isArray(res.data.events)) setLiveEvents(res.data.events);
         }).catch(() => {});
@@ -606,11 +607,11 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             const permission = await Notification.requestPermission();
             if (permission !== 'granted') { setShowPushPrompt(false); return; }
             const registration = await navigator.serviceWorker.ready;
-            const keyRes = await axios.get('/api/push/vapid-public-key');
+            const keyRes = await axios.get(`${API_ORIGIN}/api/push/vapid-public-key`);
             const publicKey = keyRes.data && keyRes.data.publicKey;
             if (!publicKey) throw new Error('No VAPID public key');
             const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(publicKey) });
-            await axios.post('/api/push/subscribe', { mobile: syncUser.mobile, subscription: subscription.toJSON() });
+            await axios.post(`${API_ORIGIN}/api/push/subscribe`, { mobile: syncUser.mobile, subscription: subscription.toJSON() });
             setShowPushPrompt(false);
         } catch (err) {
             console.log('Push subscribe failed:', err);
@@ -1262,7 +1263,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                     pendingQrSaveRef.current = null;
                     const unlockedUrls = pending.urls;
                     try {
-                        const saveRes = await axios.post(`/api/qr-session/${pending.sessionId}/save-to-folder`, { photoUrls: unlockedUrls, mobile: syncUser.mobile }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
+                        const saveRes = await axios.post(`${API_ORIGIN}/api/qr-session/${pending.sessionId}/save-to-folder`, { photoUrls: unlockedUrls, mobile: syncUser.mobile }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
                         if (saveRes.data && saveRes.data.success) {
                             const savedUrls = saveRes.data.savedUrls || [];
                             savedUrls.forEach(u => extraSavedUrlsRef.current.add(u));
@@ -5765,6 +5766,9 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             {showQRClaimModal && activeSessionId && (
                 <QRClaimModal
                     sessionId={activeSessionId}
+                    userMobile={syncUser?.mobile || user?.mobile || ''}
+                    userEmail={syncUser?.email || user?.email || ''}
+                    userName={syncUser?.name || user?.name || ''}
                     onClose={() => {
                         setShowQRClaimModal(false);
                         setActiveSessionId(null);

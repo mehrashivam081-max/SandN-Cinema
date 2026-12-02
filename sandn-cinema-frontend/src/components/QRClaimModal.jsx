@@ -1,12 +1,22 @@
 import React, { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
 
-const QRClaimModal = ({ sessionId, onClose, onSuccess }) => {
+// 🌐 Production (GitHub Pages) → live Render backend origin; dev → '' so the Vite proxy hits localhost:5000
+const API_ORIGIN = import.meta.env.PROD ? (import.meta.env.VITE_SERVER_URL || '').replace(/\/+$/, '') : '';
+
+const QRClaimModal = ({ sessionId, onClose, onSuccess, userMobile: propMobile, userEmail: propEmail, userName: propName }) => {
+    // Resolve logged-in user: props first, then safe localStorage 'user' JSON fallback (mobile || phone)
+    let storedUser = {};
+    try { storedUser = JSON.parse(localStorage.getItem('user') || '{}') || {}; } catch (e) { storedUser = {}; }
+    const resolvedMobile = String(propMobile || storedUser.mobile || storedUser.phone || '').trim();
+    const resolvedEmail = String(propEmail || storedUser.email || '').trim();
+    const resolvedName = String(propName || storedUser.name || '').trim();
     const [currentStep, setCurrentStep] = useState(0); // 0: Center, 1: Left, 2: Right
     const [videoStream, setVideoStream] = useState(null);
     const [capturedAngles, setCapturedAngles] = useState({ center: null, left: null, right: null });
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState(null);
+    const [manualMobile, setManualMobile] = useState('');
     const videoRef = useRef(null);
     const canvasRef = useRef(null);
 
@@ -104,11 +114,18 @@ const QRClaimModal = ({ sessionId, onClose, onSuccess }) => {
         setIsSubmitting(true);
         setError(null);
 
+        const finalMobile = resolvedMobile || manualMobile.trim();
+        if (finalMobile.replace(/\D/g, '').length < 10) {
+            setIsSubmitting(false);
+            setError('Please enter your 10-digit mobile number to register.');
+            return;
+        }
+
         try {
-            const response = await axios.post(`/api/qr-session/${sessionId}/register-face`, {
-                mobile: localStorage.getItem('userMobile') || '',
-                email: localStorage.getItem('userEmail') || '',
-                name: localStorage.getItem('userName') || '',
+            const response = await axios.post(`${API_ORIGIN}/api/qr-session/${sessionId}/register-face`, {
+                mobile: finalMobile,
+                email: resolvedEmail,
+                name: resolvedName,
                 faceAngles: capturedAngles
             });
 
@@ -157,6 +174,19 @@ const QRClaimModal = ({ sessionId, onClose, onSuccess }) => {
                 <p style={{ marginBottom: '20px', color: '#888', fontSize: '12px' }}>
                     {steps[currentStep].subtitle}
                 </p>
+
+                {!resolvedMobile && (
+                    <div style={{ marginBottom: '16px', textAlign: 'left' }}>
+                        <label style={{ display: 'block', fontSize: '12px', color: '#aaa', marginBottom: '6px' }}>Mobile Number (required)</label>
+                        <input
+                            type="tel"
+                            value={manualMobile}
+                            onChange={(e) => setManualMobile(e.target.value)}
+                            placeholder="Enter your 10-digit mobile number"
+                            style={{ width: '100%', padding: '12px', borderRadius: '10px', border: '1px solid #333', background: '#0f0f1a', color: '#fff', fontSize: '14px', boxSizing: 'border-box', outline: 'none' }}
+                        />
+                    </div>
+                )}
 
                 <div style={{ position: 'relative', marginBottom: '20px' }}>
                     <video

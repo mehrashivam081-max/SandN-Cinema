@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
 
+// 🌐 Production (GitHub Pages) → live Render backend origin; dev → '' so the Vite proxy hits localhost:5000
+const API_ORIGIN = import.meta.env.PROD ? (import.meta.env.VITE_SERVER_URL || '').replace(/\/+$/, '') : '';
+
 const QRSessionManager = ({ onClose, studioMobile }) => {
     const [sessions, setSessions] = useState([]);
     const [selectedSession, setSelectedSession] = useState(null);
@@ -21,7 +24,7 @@ const QRSessionManager = ({ onClose, studioMobile }) => {
 
     const loadSessions = async () => {
         try {
-            const response = await axios.post('/api/qr-session/list');
+            const response = await axios.post(`${API_ORIGIN}/api/qr-session/list`);
             if (response.data.success) {
                 setSessions(response.data.sessions);
             }
@@ -36,7 +39,7 @@ const QRSessionManager = ({ onClose, studioMobile }) => {
         setError(null);
 
         try {
-            const response = await axios.post('/api/qr-session/create', formData);
+            const response = await axios.post(`${API_ORIGIN}/api/qr-session/create`, formData);
             if (response.data.success) {
                 setShowCreateForm(false);
                 setFormData({ title: '', expiresAt: '', maxDownloads: 10 });
@@ -61,7 +64,7 @@ const QRSessionManager = ({ onClose, studioMobile }) => {
 
         try {
             const urls = uploadUrls.split('\n').map(url => url.trim()).filter(url => url);
-            const response = await axios.post(`/api/qr-session/${selectedSession.sessionId}/upload`, {
+            const response = await axios.post(`${API_ORIGIN}/api/qr-session/${selectedSession.sessionId}/upload`, {
                 photoUrls: urls
             });
 
@@ -82,7 +85,7 @@ const QRSessionManager = ({ onClose, studioMobile }) => {
 
     const loadSessionDetails = async (sessionId) => {
         try {
-            const response = await axios.post(`/api/qr-session/${sessionId}/details`);
+            const response = await axios.post(`${API_ORIGIN}/api/qr-session/${sessionId}/details`);
             if (response.data.success) {
                 setSelectedSession(response.data.session);
             }

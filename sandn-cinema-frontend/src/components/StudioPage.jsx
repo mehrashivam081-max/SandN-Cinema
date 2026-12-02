@@ -1,128 +1,305 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import './UserDashboard.css'; // Purani styling use kar lenge
 
-const API_BASE = import.meta.env.VITE_API_BASE;
+// Dev (localhost:5173) uses the Vite proxy -> localhost:5000; production uses the live Render backend
+const API_BASE = import.meta.env.DEV ? '/api/auth' : import.meta.env.VITE_API_BASE;
 const SERVER_URL = import.meta.env.VITE_SERVER_URL;
+
+const safeText = (v) => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : ''));
+
+const VIS_DEFAULTS = { showBio: true, showActivity: true, showPortfolio: true, showServices: true, showContactButtons: true, showSocialLinks: true };
+const SOCIAL_DEFAULTS = { instagram: '', youtube: '', website: '', externalPortfolio: '' };
+
+// Merge with safe defaults so older studios never crash or show blanks
+const cleanPublicProfile = (raw) => {
+    const r = (raw && typeof raw === 'object') ? raw : {};
+    const s = (r.socialLinks && typeof r.socialLinks === 'object') ? r.socialLinks : {};
+    const v = (r.visibility && typeof r.visibility === 'object') ? r.visibility : {};
+    return {
+        tagline: safeText(r.tagline), bio: safeText(r.bio), coverImage: safeText(r.coverImage),
+        city: safeText(r.city), mapsUrl: safeText(r.mapsUrl), whatsappNumber: safeText(r.whatsappNumber),
+        socialLinks: {
+            instagram: safeText(s.instagram), youtube: safeText(s.youtube),
+            website: safeText(s.website), externalPortfolio: safeText(s.externalPortfolio)
+        },
+        services: Array.isArray(r.services) ? r.services.filter(x => x && typeof x === 'object').map(x => ({ title: safeText(x.title), price: safeText(x.price) })).filter(x => x.title || x.price) : [],
+        portfolioImages: Array.isArray(r.portfolioImages) ? r.portfolioImages.filter(u => typeof u === 'string' && u.trim()).slice(0, 12) : [],
+        visibility: {
+            showBio: v.showBio !== false, showActivity: v.showActivity !== false, showPortfolio: v.showPortfolio !== false,
+            showServices: v.showServices !== false, showContactButtons: v.showContactButtons !== false, showSocialLinks: v.showSocialLinks !== false
+        }
+    };
+};
+
+const getCleanUrl = (filePath) => {
+    if (!filePath || typeof filePath !== 'string') return '';
+    if (filePath.startsWith('http')) return filePath;
+    return `${SERVER_URL}${filePath.replace(/\\/g, '/')}`;
+};
+
+const Spinner = () => (
+    <div style={{ minHeight: '100vh', background: '#0a0a0a', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px' }}>
+        <style>{`@keyframes msSpin { to { transform: rotate(360deg); } }`}</style>
+        <div style={{ width: '44px', height: '44px', border: '3px solid rgba(255,215,0,0.25)', borderTopColor: '#FFD700', borderRadius: '50%', animation: 'msSpin 0.8s linear infinite' }} />
+        <p style={{ color: '#FFD700', fontSize: '13px', letterSpacing: '1px', margin: 0 }}>Loading Studio...</p>
+    </div>
+);
+
+const SectionTitle = ({ children }) => (
+    <h2 style={{ textAlign: 'center', color: '#FFD700', fontSize: '20px', letterSpacing: '2px', margin: '0 0 22px', textTransform: 'uppercase' }}>{children}</h2>
+);
+
+const SocialIcon = ({ kind }) => {
+    const common = { width: '20px', height: '20px', viewBox: '0 0 24 24', fill: 'currentColor' };
+    if (kind === 'instagram') return <svg {...common}><path d="M12 2.2c3.2 0 3.6 0 4.9.1 1.2.1 1.8.2 2.2.4.6.2 1 .5 1.4.9.4.4.7.8.9 1.4.2.4.4 1 .4 2.2.1 1.3.1 1.7.1 4.9s0 3.6-.1 4.9c-.1 1.2-.2 1.8-.4 2.2-.2.6-.5 1-.9 1.4-.4.4-.8.7-1.4.9-.4.2-1 .4-2.2.4-1.3.1-1.7.1-4.9.1s-3.6 0-4.9-.1c-1.2-.1-1.8-.2-2.2-.4-.6-.2-1-.5-1.4-.9-.4-.4-.7-.8-.9-1.4-.2-.4-.4-1-.4-2.2C2.2 15.6 2.2 15.2 2.2 12s0-3.6.1-4.9c.1-1.2.2-1.8.4-2.2.2-.6.5-1 .9-1.4.4-.4.8-.7 1.4-.9.4-.2 1-.4 2.2-.4C8.4 2.2 8.8 2.2 12 2.2zm0 1.8c-3.1 0-3.5 0-4.8.1-1.1.1-1.7.2-2.1.4-.5.2-.9.4-1.3.8-.4.4-.6.8-.8 1.3-.2.4-.3 1-.4 2.1-.1 1.3-.1 1.7-.1 4.8s0 3.5.1 4.8c.1 1.1.2 1.7.4 2.1.2.5.4.9.8 1.3.4.4.8.6 1.3.8.4.2 1 .3 2.1.4 1.3.1 1.7.1 4.8.1s3.5 0 4.8-.1c1.1-.1 1.7-.2 2.1-.4.5-.2.9-.4 1.3-.8.4-.4.6-.8.8-1.3.2-.4.3-1 .4-2.1.1-1.3.1-1.7.1-4.8s0-3.5-.1-4.8c-.1-1.1-.2-1.7-.4-2.1-.2-.5-.4-.9-.8-1.3-.4-.4-.8-.6-1.3-.8-.4-.2-1-.3-2.1-.4-1.3-.1-1.7-.1-4.8-.1zm0 3.1a5.9 5.9 0 1 1 0 11.8 5.9 5.9 0 0 1 0-11.8zm0 9.7a3.8 3.8 0 1 0 0-7.6 3.8 3.8 0 0 0 0 7.6zm7.6-9.9a1.4 1.4 0 1 1-2.8 0 1.4 1.4 0 0 1 2.8 0z"/></svg>;
+    if (kind === 'youtube') return <svg {...common}><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8zM9.6 15.6V8.4l6.2 3.6-6.2 3.6z"/></svg>;
+    if (kind === 'website') return <svg {...common}><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm7.9 9h-3a15.6 15.6 0 0 0-1.2-5.6A8 8 0 0 1 19.9 11zM12 4c.9 1.2 1.8 3.3 2 6h-4c.2-2.7 1.1-4.8 2-6zM4.3 13a8 8 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4H4.3zm.8 2h3a15.6 15.6 0 0 0 1.2 5.6A8 8 0 0 1 5.1 15zm3-8H5.1a8 8 0 0 1 4.2-3.6A15.6 15.6 0 0 0 8.1 7zM12 20c-.9-1.2-1.8-3.3-2-6h4c-.2 2.7-1.1 4.8-2 6zm2.3-8H9.7a14.5 14.5 0 0 1 0-4h4.6a14.5 14.5 0 0 1 0 4zm.5 5.6c.5-1.8 1-3.9 1.2-5.6h3a8 8 0 0 1-4.2 5.6zm1.2-7.6a15.6 15.6 0 0 0-1.2-5.6 8 8 0 0 1 4.2 5.6h-3z"/></svg>;
+    return <svg {...common}><path d="M3 3h8l10 10-8 8L3 11V3zm4 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/></svg>;
+};
 
 const StudioPage = () => {
     const { studioName } = useParams();
     const navigate = useNavigate();
-    
+
     const [loading, setLoading] = useState(true);
+    const [notFound, setNotFound] = useState(false);
     const [studioData, setStudioData] = useState(null);
     const [posts, setPosts] = useState([]);
     const [previewMedia, setPreviewMedia] = useState(null);
+    const [lightboxIndex, setLightboxIndex] = useState(null);
+
+    const pp = studioData ? cleanPublicProfile(studioData.publicProfile) : null;
+    const portfolio = pp ? pp.portfolioImages : [];
 
     useEffect(() => {
         const fetchStudioProfile = async () => {
             try {
-                const res = await axios.get(`${API_BASE}/studio-page/${encodeURIComponent(studioName)}`);
-                if (res.data.success) {
-                    setStudioData(res.data.studio);
-                    setPosts(res.data.posts);
+                const fetchBySlug = async (slug) => (await axios.get(`${API_BASE}/studio-page/${encodeURIComponent(slug)}`)).data;
+                let data = await fetchBySlug(studioName);
+                // Legacy backend fallback: older deployments only matched names with trailing spaces via a trailing hyphen
+                if (!data.success && !studioName.endsWith('-')) {
+                    try { data = await fetchBySlug(studioName + '-'); } catch (e) { /* keep original result */ }
+                }
+                if (data.success) {
+                    setStudioData(data.studio);
+                    setPosts(Array.isArray(data.posts) ? data.posts : []);
                 } else {
-                    alert(res.data.message);
-                    navigate('/'); // Not found toh home pe fenk do
+                    setNotFound(true);
                 }
             } catch (err) {
                 console.error(err);
-                alert("Failed to load studio profile.");
+                setNotFound(true);
             } finally {
                 setLoading(false);
             }
         };
         fetchStudioProfile();
-    }, [studioName, navigate]);
+    }, [studioName]);
 
-    const getCleanUrl = (filePath) => {
-        if (!filePath) return '';
-        if (filePath.startsWith('http')) return filePath; 
-        return `${SERVER_URL}${filePath.replace(/\\/g, '/')}`; 
-    };
+    // Lightbox keyboard controls
+    useEffect(() => {
+        if (lightboxIndex === null) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape') setLightboxIndex(null);
+            if (e.key === 'ArrowRight') setLightboxIndex(i => (i + 1) % portfolio.length);
+            if (e.key === 'ArrowLeft') setLightboxIndex(i => (i - 1 + portfolio.length) % portfolio.length);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [lightboxIndex, portfolio.length]);
 
-    if (loading) return <div className="loading-state-vip" style={{height: '100vh', display:'flex', alignItems:'center', justifyContent:'center'}}>Loading Studio Profile...</div>;
-    if (!studioData) return <div className="loading-state-vip">Studio Not Found</div>;
+    if (loading) return <Spinner />;
+
+    if (notFound || !studioData || !pp) {
+        return (
+            <div style={{ minHeight: '100vh', background: '#0a0a0a', color: '#fff', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px', padding: '20px', textAlign: 'center' }}>
+                <div style={{ fontSize: '44px' }}>📸</div>
+                <h2 style={{ color: '#FFD700', margin: 0 }}>Studio Not Found</h2>
+                <p style={{ color: '#888', fontSize: '14px', maxWidth: '320px' }}>This studio page doesn't exist or the link is incorrect.</p>
+                <button onClick={() => navigate('/')} style={{ background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', padding: '10px 24px', borderRadius: '30px', fontWeight: 'bold', cursor: 'pointer' }}>Go Home</button>
+            </div>
+        );
+    }
+
+    const cityLine = pp.city || safeText(studioData.location);
+    const waDigits = pp.whatsappNumber.replace(/\D/g, '');
+    const waLink = waDigits ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hi! I found your studio ${safeText(studioData.studioName)} on Snevio.`)}` : '';
+    const callLink = waDigits ? `tel:+${waDigits}` : '';
+    const mapsLink = pp.mapsUrl || (pp.city ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pp.city)}` : '');
+    const bookShootLink = waDigits ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hi! I'd like to book a shoot with ${safeText(studioData.studioName)}.`)}` : '';
+    const hasContact = pp.visibility.showContactButtons && (waLink || callLink || mapsLink);
+
+    const socialLinks = [
+        ['instagram', pp.socialLinks.instagram],
+        ['youtube', pp.socialLinks.youtube],
+        ['website', pp.socialLinks.website],
+        ['portfolio', pp.socialLinks.externalPortfolio]
+    ].filter(([, url]) => typeof url === 'string' && url.trim());
+
+    const cardStyle = { background: 'linear-gradient(145deg, rgba(24,24,32,0.9), rgba(12,12,18,0.9))', border: '1px solid rgba(255,215,0,0.18)', borderRadius: '18px', padding: '22px' };
 
     return (
-        <div style={{ background: '#0a0a0a', minHeight: '100vh', color: '#fff', paddingBottom: '50px' }}>
-            
-            {/* 🚀 STUDIO BANNER */}
-            <div style={{ background: 'linear-gradient(135deg, #1a1a2e, #0f3460)', padding: '40px 20px', textAlign: 'center', borderBottom: '2px solid #f1c40f', position: 'relative', overflow: 'hidden' }}>
-                <div style={{ position: 'absolute', top: '-50px', left: '-50px', width: '200px', height: '200px', background: 'rgba(241, 196, 15, 0.1)', borderRadius: '50%', filter: 'blur(50px)' }}></div>
-                
-                <div style={{ width: '100px', height: '100px', borderRadius: '50%', border: '3px solid #f1c40f', margin: '0 auto 15px', background: '#333', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', boxShadow: '0 5px 15px rgba(241, 196, 15, 0.3)' }}>
-                    {studioData.profileImage ? (
-                        <img src={studioData.profileImage} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="DP" />
-                    ) : (
-                        <span style={{ fontSize: '40px' }}>📸</span>
-                    )}
+        <div style={{ background: '#0a0a0a', minHeight: '100vh', color: '#fff', paddingBottom: '60px' }}>
+            {/* HERO */}
+            <div style={{ position: 'relative', minHeight: '420px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '60px 20px 46px', overflow: 'hidden' }}>
+                {pp.coverImage ? (
+                    <>
+                        <img src={getCleanUrl(pp.coverImage)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                        <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, rgba(10,10,10,0.55), rgba(10,10,10,0.92))' }} />
+                    </>
+                ) : (
+                    <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse at center, rgba(245,158,11,0.16), transparent 60%), linear-gradient(135deg, #14141c, #0b0b10)' }} />
+                )}
+
+                <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', width: '100%' }}>
+                    <div style={{ width: '104px', height: '104px', borderRadius: '50%', border: '3px solid #FFD700', background: '#1a1a1a', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', boxShadow: '0 0 0 6px rgba(255,215,0,0.12), 0 10px 30px rgba(0,0,0,0.6)' }}>
+                        {studioData.profileImage ? (
+                            <img src={getCleanUrl(studioData.profileImage)} alt="Studio" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        ) : (
+                            <span style={{ fontSize: '42px' }}>📸</span>
+                        )}
+                    </div>
+                    <h1 style={{ margin: 0, fontSize: '30px', color: '#fff', textShadow: '0 2px 12px rgba(0,0,0,0.8)' }}>
+                        {safeText(studioData.studioName)} {studioData.isVerified && <span title="Verified Studio" style={{ color: '#FFD700', fontSize: '20px' }}>✦</span>}
+                    </h1>
+                    {pp.tagline && <p style={{ margin: 0, color: '#FFD700', fontSize: '15px', fontWeight: 600, letterSpacing: '0.5px' }}>{pp.tagline}</p>}
+                    {cityLine && <p style={{ margin: 0, color: '#bbb', fontSize: '14px' }}>📍 {cityLine}</p>}
+                    <button onClick={() => bookShootLink ? window.open(bookShootLink, '_blank', 'noopener,noreferrer') : navigate('/login')} style={{ marginTop: '8px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', padding: '11px 30px', borderRadius: '30px', fontWeight: 'bold', fontSize: '14px', cursor: 'pointer', boxShadow: '0 6px 18px rgba(245,158,11,0.4)' }}>
+                        Book a Shoot
+                    </button>
                 </div>
-                
-                <h1 style={{ margin: '0 0 5px 0', fontSize: '28px', color: '#fff' }}>
-                    {studioData.studioName} {studioData.isVerified && <span title="Verified Studio" style={{fontSize:'20px'}}>✨</span>}
-                </h1>
-                <p style={{ margin: '0 0 15px 0', color: '#aaa', fontSize: '14px' }}>📍 {studioData.location}</p>
-                
-                <button onClick={() => navigate('/login')} style={{ background: '#2ecc71', color: '#fff', border: 'none', padding: '10px 25px', borderRadius: '30px', fontWeight: 'bold', fontSize: '14px', cursor: 'pointer', boxShadow: '0 4px 10px rgba(46, 204, 113, 0.4)' }}>
-                    Book a Shoot
-                </button>
             </div>
 
-            {/* 📸 STUDIO PORTFOLIO FEED */}
-            <div style={{ padding: '20px', maxWidth: '1000px', margin: '0 auto' }}>
-                <h3 style={{ borderBottom: '1px solid #333', paddingBottom: '10px', color: '#f1c40f' }}>Portfolio & Works ({posts.length})</h3>
-                
-                {posts.length > 0 ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '15px', marginTop: '20px' }}>
-                        {posts.map((post, idx) => (
-                            <div key={idx} onClick={() => setPreviewMedia(post)} style={{ background: '#1a1a2e', borderRadius: '12px', overflow: 'hidden', cursor: 'pointer', border: '1px solid #333', position: 'relative' }}>
-                                <div style={{ height: '180px', width: '100%', background: '#000' }}>
-                                    {post.fileType === 'video' ? (
-                                        <>
-                                            <video src={getCleanUrl(post.file)} style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.8 }} />
-                                            <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', fontSize: '24px' }}>▶️</div>
-                                        </>
-                                    ) : (
-                                        <img src={getCleanUrl(post.file)} alt="Post" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                    )}
-                                </div>
-                                <div style={{ padding: '10px' }}>
-                                    <p style={{ margin: 0, fontSize: '12px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{post.description}</p>
-                                </div>
-                            </div>
-                        ))}
+            {/* QUICK ACTION BAR */}
+            {hasContact && (
+                <div style={{ maxWidth: '720px', margin: '-24px auto 0', padding: '0 16px', position: 'relative', zIndex: 3 }}>
+                    <div style={{ ...cardStyle, display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap', padding: '14px' }}>
+                        {waLink && <a href={waLink} target="_blank" rel="noreferrer" style={{ flex: '1 1 140px', maxWidth: '220px', textAlign: 'center', background: '#25D366', color: '#fff', textDecoration: 'none', padding: '11px 16px', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px' }}>💬 WhatsApp Enquiry</a>}
+                        {callLink && <a href={callLink} style={{ flex: '1 1 140px', maxWidth: '220px', textAlign: 'center', background: '#FFD700', color: '#111', textDecoration: 'none', padding: '11px 16px', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px' }}>📞 Call Now</a>}
+                        {mapsLink && <a href={mapsLink} target="_blank" rel="noreferrer" style={{ flex: '1 1 140px', maxWidth: '220px', textAlign: 'center', background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid rgba(255,215,0,0.4)', textDecoration: 'none', padding: '11px 16px', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px' }}>📍 Directions</a>}
                     </div>
-                ) : (
-                    <div style={{ textAlign: 'center', padding: '50px 20px', color: '#888' }}>
-                        <div style={{ fontSize: '40px', marginBottom: '10px' }}>📭</div>
-                        <p>This studio hasn't uploaded any public portfolio yet.</p>
+                </div>
+            )}
+
+            <div style={{ maxWidth: '860px', margin: '0 auto', padding: '26px 16px 0', display: 'flex', flexDirection: 'column', gap: '34px' }}>
+
+                {/* ABOUT */}
+                {pp.visibility.showBio && pp.bio && (
+                    <div style={cardStyle}>
+                        <SectionTitle>About Us</SectionTitle>
+                        <p style={{ margin: 0, color: '#ddd', fontSize: '15px', lineHeight: 1.7, textAlign: 'center', maxWidth: '640px', marginLeft: 'auto', marginRight: 'auto', whiteSpace: 'pre-wrap' }}>{pp.bio}</p>
+                    </div>
+                )}
+
+                {/* FEATURED PORTFOLIO */}
+                {pp.visibility.showPortfolio && portfolio.length > 0 && (
+                    <div>
+                        <SectionTitle>Featured Portfolio</SectionTitle>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
+                            {portfolio.map((url, idx) => (
+                                <div key={url + idx} onClick={() => setLightboxIndex(idx)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.2)', background: '#111' }}>
+                                    <img src={getCleanUrl(url)} alt={`Portfolio ${idx + 1}`} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.4s ease' }}
+                                        onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.06)'} onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'} />
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {/* SERVICES & PRICING */}
+                {pp.visibility.showServices && pp.services.length > 0 && (
+                    <div>
+                        <SectionTitle>Services & Pricing</SectionTitle>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                            {pp.services.map((svc, i) => (
+                                <div key={i} style={{ ...cardStyle, padding: '18px 20px', textAlign: 'center' }}>
+                                    <h3 style={{ margin: '0 0 8px', color: '#fff', fontSize: '16px' }}>{svc.title}</h3>
+                                    <p style={{ margin: 0, color: '#FFD700', fontWeight: 'bold', fontSize: '14px' }}>{svc.price}</p>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {/* RECENT ACTIVITY */}
+                {pp.visibility.showActivity && (
+                    <div>
+                        <SectionTitle>Recent Activity</SectionTitle>
+                        {posts.length > 0 ? (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
+                                {posts.map((post, idx) => (
+                                    <div key={post._id || idx} onClick={() => setPreviewMedia(post)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.15)', background: '#111' }}>
+                                        {post.fileType === 'video' ? (
+                                            <>
+                                                <video src={getCleanUrl(post.file)} muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
+                                                <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px' }}>▶️</div>
+                                            </>
+                                        ) : (
+                                            <img src={getCleanUrl(post.file)} alt={safeText(post.description) || 'Post'} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <p style={{ textAlign: 'center', color: '#666', fontSize: '14px', margin: 0 }}>No recent activity yet — check back soon.</p>
+                        )}
+                    </div>
+                )}
+
+                {/* SOCIAL & EXTERNAL LINKS */}
+                {pp.visibility.showSocialLinks && socialLinks.length > 0 && (
+                    <div style={{ textAlign: 'center' }}>
+                        <SectionTitle>Connect With Us</SectionTitle>
+                        <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                            {socialLinks.map(([kind, url]) => (
+                                <a key={kind} href={safeText(url)} target="_blank" rel="noreferrer" title={kind}
+                                    style={{ width: '52px', height: '52px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,215,0,0.35)', color: '#FFD700', textDecoration: 'none', transition: 'all 0.25s ease' }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 8px 20px rgba(255,215,0,0.25)'; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}>
+                                    <SocialIcon kind={kind} />
+                                </a>
+                            ))}
+                        </div>
                     </div>
                 )}
             </div>
 
-            {/* 🌐 POWERED BY SNEVIO BANNER */}
-            <div style={{ textAlign: 'center', marginTop: '40px', padding: '20px', borderTop: '1px solid #222' }}>
-                <p style={{ fontSize: '12px', color: '#666', margin: '0 0 10px 0' }}>This digital portfolio is proudly powered by</p>
-                <h2 style={{ margin: 0, fontSize: '20px', letterSpacing: '2px', color: '#fff', cursor: 'pointer' }} onClick={() => navigate('/')}>
-                    SNE<span style={{ color: '#f1c40f' }}>VIO</span>
+            {/* FOOTER */}
+            <div style={{ textAlign: 'center', marginTop: '50px', padding: '22px 20px 0', borderTop: '1px solid rgba(255,215,0,0.12)' }}>
+                <p style={{ fontSize: '11px', color: '#666', margin: '0 0 8px', letterSpacing: '1px' }}>POWERED BY</p>
+                <h2 style={{ margin: 0, fontSize: '18px', letterSpacing: '3px', color: '#fff', cursor: 'pointer' }} onClick={() => navigate('/')}>
+                    SNE<span style={{ color: '#FFD700' }}>VIO</span>
                 </h2>
             </div>
 
-            {/* FULL SCREEN PREVIEW MODAL */}
+            {/* PORTFOLIO LIGHTBOX */}
+            {lightboxIndex !== null && portfolio[lightboxIndex] && (
+                <div onClick={() => setLightboxIndex(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.94)', zIndex: 999999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <button onClick={(e) => { e.stopPropagation(); setLightboxIndex(null); }} style={{ position: 'absolute', top: '18px', right: '18px', background: 'rgba(255,255,255,0.12)', color: '#fff', border: '1px solid rgba(255,215,0,0.4)', borderRadius: '50%', width: '42px', height: '42px', fontSize: '20px', cursor: 'pointer', zIndex: 10 }}>✕</button>
+                    {portfolio.length > 1 && (
+                        <>
+                            <button onClick={(e) => { e.stopPropagation(); setLightboxIndex(i => (i - 1 + portfolio.length) % portfolio.length); }} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', background: 'rgba(255,255,255,0.12)', color: '#FFD700', border: '1px solid rgba(255,215,0,0.4)', borderRadius: '50%', width: '44px', height: '44px', fontSize: '22px', cursor: 'pointer', zIndex: 10 }}>‹</button>
+                            <button onClick={(e) => { e.stopPropagation(); setLightboxIndex(i => (i + 1) % portfolio.length); }} style={{ position: 'absolute', right: '14px', top: '50%', transform: 'translateY(-50%)', background: 'rgba(255,255,255,0.12)', color: '#FFD700', border: '1px solid rgba(255,215,0,0.4)', borderRadius: '50%', width: '44px', height: '44px', fontSize: '22px', cursor: 'pointer', zIndex: 10 }}>›</button>
+                        </>
+                    )}
+                    <img src={getCleanUrl(portfolio[lightboxIndex])} alt="Portfolio" style={{ maxWidth: '92vw', maxHeight: '86vh', objectFit: 'contain', borderRadius: '8px' }} />
+                    <p style={{ position: 'absolute', bottom: '18px', color: '#FFD700', fontSize: '12px', letterSpacing: '1px' }}>{lightboxIndex + 1} / {portfolio.length}</p>
+                </div>
+            )}
+
+            {/* ACTIVITY POST PREVIEW MODAL (video/image) */}
             {previewMedia && (
-                <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.95)', zIndex: 999999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                    <button onClick={() => setPreviewMedia(null)} style={{ position: 'absolute', top: '20px', right: '20px', background: 'rgba(255,255,255,0.2)', color: '#fff', border: 'none', borderRadius: '50%', width: '40px', height: '40px', fontSize: '20px', cursor: 'pointer', zIndex: 10 }}>✖</button>
-                    
-                    <div style={{ width: '90%', maxWidth: '500px', maxHeight: '80vh', display: 'flex', justifyContent: 'center', background: '#000', borderRadius: '15px', overflow: 'hidden' }}>
+                <div onClick={() => setPreviewMedia(null)} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.95)', zIndex: 999999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                    <button onClick={(e) => { e.stopPropagation(); setPreviewMedia(null); }} style={{ position: 'absolute', top: '20px', right: '20px', background: 'rgba(255,255,255,0.2)', color: '#fff', border: 'none', borderRadius: '50%', width: '40px', height: '40px', fontSize: '20px', cursor: 'pointer', zIndex: 10 }}>✖</button>
+                    <div onClick={(e) => e.stopPropagation()} style={{ width: '90%', maxWidth: '500px', maxHeight: '80vh', display: 'flex', justifyContent: 'center', background: '#000', borderRadius: '15px', overflow: 'hidden' }}>
                         {previewMedia.fileType === 'video' ? (
                             <video src={getCleanUrl(previewMedia.file)} controls autoPlay style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                         ) : (
                             <img src={getCleanUrl(previewMedia.file)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                         )}
                     </div>
-                    <p style={{ color: '#fff', marginTop: '15px', fontSize: '14px', textAlign: 'center', maxWidth: '80%' }}>{previewMedia.description}</p>
+                    {previewMedia.description && <p style={{ color: '#fff', marginTop: '15px', fontSize: '14px', textAlign: 'center', maxWidth: '80%' }}>{safeText(previewMedia.description)}</p>}
                 </div>
             )}
         </div>

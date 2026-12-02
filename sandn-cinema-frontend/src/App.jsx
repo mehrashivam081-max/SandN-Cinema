@@ -36,6 +36,9 @@ function App() {
   // ✅ CLEANED UP: SINGLE & SAFE SESSION MANAGER
   useEffect(() => {
     const verifyDigitalLock = async () => {
+      // 🌐 PUBLIC STUDIO MINI-WEBSITE: visitors must never be logged out or redirected
+      if (window.location.hash && window.location.hash.startsWith('#/studio/')) return;
+
       const token = localStorage.getItem('authToken') || sessionStorage.getItem('authToken') || localStorage.getItem('token') || sessionStorage.getItem('token');
       
       // Agar token nahi hai to chup chap return ho jao, forcefully clear mat karo
