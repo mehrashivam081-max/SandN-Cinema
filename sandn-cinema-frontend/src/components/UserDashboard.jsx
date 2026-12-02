@@ -129,6 +129,10 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     const [matchedPhotos, setMatchedPhotos] = useState([]);
     const [faceSelected, setFaceSelected] = useState([]);
     const [faceSaving, setFaceSaving] = useState(false);
+    const [showMatchedModal, setShowMatchedModal] = useState(false);
+    const [matchedView, setMatchedView] = useState('FOLDERS'); // 'FOLDERS' | 'GRID'
+    const [activeMatchedGroup, setActiveMatchedGroup] = useState(null);
+    const [faceActionLoading, setFaceActionLoading] = useState(''); // '', 'download', 'saveDownload'
     const pendingQrSaveRef = useRef(null);
     const extraSavedUrlsRef = useRef(new Set());
     const [scanError, setScanError] = useState(null);
@@ -286,6 +290,9 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                 setMatchedPhotos(freshMatches);
                 setFaceSelected([]);
                 setShowFaceScanModal(false);
+                setMatchedView('FOLDERS');
+                setActiveMatchedGroup(null);
+                setShowMatchedModal(true);
                 
                 showToast(`Found ${response.data.matchedPhotos.length} matching photos!`, 'success');
             } else {
@@ -337,9 +344,10 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         setFaceSelected(prev => prev.includes(url) ? prev.filter(u => u !== url) : [...prev, url]);
     };
 
-    const toggleSelectAllFacePhotos = () => {
-        const all = matchedPhotos.map(p => p.url).filter(Boolean);
-        setFaceSelected(prev => (all.length > 0 && prev.length === all.length ? [] : all));
+    const toggleSelectAllFacePhotos = (photos) => {
+        const pool = photos || matchedPhotos;
+        const all = pool.map(p => p.url).filter(Boolean);
+        setFaceSelected(prev => (all.length > 0 && all.every(u => prev.includes(u)) ? prev.filter(u => !all.includes(u)) : [...new Set([...prev, ...all])]));
     };
 
     const removeFacePhotosFromView = (urls) => {
@@ -348,39 +356,109 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         setFaceSelected(prev => prev.filter(u => !removeSet.has(u)));
     };
 
-    const handleFaceAddToFolder = async () => {
-        if (!activeSessionId || faceSelected.length === 0 || faceSaving) return;
+    // 🎭 Group matched photos into Event Folders (by session, else folder name)
+    const getMatchedGroups = () => {
+        const map = new Map();
+        matchedPhotos.forEach(p => {
+            if (!p || !p.url) return;
+            const key = p.sessionId || `folder:${p.folderName || 'Event Photos'}`;
+            const name = p.sessionTitle || p.folderName || 'Event Photos';
+            if (!map.has(key)) map.set(key, { key, name, photos: [] });
+            map.get(key).photos.push(p);
+        });
+        return Array.from(map.values());
+    };
+
+    const closeMatchedModal = () => {
+        setShowMatchedModal(false);
+        setMatchedView('FOLDERS');
+        setActiveMatchedGroup(null);
+    };
+
+    const openMatchedGroup = (group) => {
+        setActiveMatchedGroup(group);
+        setMatchedView('GRID');
+    };
+
+    const downloadFacePhotoUrls = async (urls) => {
+        for (const url of urls) {
+            await handleDownload(url);
+        }
+    };
+
+    const handleMatchedDownload = async () => {
+        if (faceSelected.length === 0 || faceActionLoading || faceSaving) return;
+        const urls = [...faceSelected];
+        setFaceActionLoading('download');
+        try {
+            await downloadFacePhotoUrls(urls);
+            showToast(`Downloaded ${urls.length} photo(s) ⬇️`, 'success');
+        } catch (e) {
+            console.log('Face photo download failed:', e.message);
+        } finally {
+            setFaceActionLoading('');
+        }
+    };
+
+    const saveFacePhotosToSnevio = async () => {
+        return axios.post(`${API_ORIGIN}/api/save-to-my-folder`, {
+            photoUrls: faceSelected,
+            folderName: 'Snevio Photography',
+            mobile: syncUser?.mobile || user?.mobile || ''
+        }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
+    };
+
+    const applySavedFacePhotos = (res) => {
+        const savedUrls = (res.data && res.data.savedUrls) || [];
+        savedUrls.forEach(u => extraSavedUrlsRef.current.add(u));
+        if (savedUrls.length) {
+            setFolders(prev => prev.map(f => f.folderName === 'Snevio Photography'
+                ? { ...f, files: [...(f.files || []), ...savedUrls.filter(u => !(f.files || []).includes(u))] }
+                : f));
+        }
+        removeFacePhotosFromView(faceSelected);
+        showToast(`Saved ${res.data.savedCount ?? savedUrls.length} photo(s) to "Snevio Photography" 📁`, 'success');
+    };
+
+    const handleMatchedSave = async () => {
+        if (faceSelected.length === 0 || faceSaving || faceActionLoading) return;
         setFaceSaving(true);
         try {
-            const res = await axios.post(`${API_ORIGIN}/api/qr-session/${activeSessionId}/save-to-folder`, { photoUrls: faceSelected, mobile: syncUser.mobile }, { headers: { Authorization: `Bearer ${getValidToken()}` } });
+            const res = await saveFacePhotosToSnevio();
             if (res.data && res.data.success) {
-                const savedUrls = res.data.savedUrls || [];
-                if (savedUrls.length) {
-                    savedUrls.forEach(u => extraSavedUrlsRef.current.add(u));
-                    setFolders(prev => prev.map(f => f.folderName === res.data.folderName ? { ...f, files: [...(f.files || []), ...savedUrls] } : f));
-                }
-                removeFacePhotosFromView(faceSelected);
-                showToast(`Saved ${res.data.savedCount} photo(s) to "${res.data.folderName}" 📁`, 'success');
+                applySavedFacePhotos(res);
             } else {
-                showToast(res.data?.message || 'Failed to save photos', 'error');
+                showToast((res.data && res.data.message) || 'Failed to save photos', 'error');
             }
         } catch (e) {
-            console.log('QR save-to-folder failed:', e.message);
-            showToast('Error saving photos to folder', 'error');
+            console.log('Save-to-folder failed:', e.message);
+            showToast('Error saving photos to Snevio Photography', 'error');
         } finally {
             setFaceSaving(false);
         }
     };
 
-    const handleFaceAddAndDownload = () => {
-        if (!activeSessionId || faceSelected.length === 0 || faceSaving) return;
+    const handleMatchedSaveAndDownload = async () => {
+        if (faceSelected.length === 0 || faceSaving || faceActionLoading) return;
         const urls = [...faceSelected];
-        const firstUrl = urls[0];
-        const srcFolder = folders.find(f => (f.files || []).some(file => (typeof file === 'string' ? file : file?.url) === firstUrl));
-        const perCost = srcFolder ? (isVideo(firstUrl) ? (srcFolder.videoCost || 10) : (srcFolder.imageCost || 5)) : 5;
-        const unitCost = activeSubscription?.type === 'VIP' ? 0 : (activeSubscription?.type === 'PREMIUM' ? Math.ceil(perCost / 2) : perCost);
-        pendingQrSaveRef.current = { sessionId: activeSessionId, urls };
-        setPurchaseModal({ show: true, file: null, files: urls, cost: unitCost * urls.length, type: `${urls.length} Face Find Photos`, isBatch: true });
+        setFaceSaving(true);
+        try {
+            const res = await saveFacePhotosToSnevio();
+            if (res.data && res.data.success) {
+                applySavedFacePhotos(res);
+                setFaceActionLoading('saveDownload');
+                await downloadFacePhotoUrls(urls);
+                showToast(`Downloaded ${urls.length} photo(s) ⬇️`, 'success');
+            } else {
+                showToast((res.data && res.data.message) || 'Failed to save photos', 'error');
+            }
+        } catch (e) {
+            console.log('Save & download failed:', e.message);
+            showToast('Error saving photos to Snevio Photography', 'error');
+        } finally {
+            setFaceSaving(false);
+            setFaceActionLoading('');
+        }
     };
 
     // --- USER SYNCED DATA (REAL-TIME) ---
@@ -3702,151 +3780,28 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                         </div>
                     </div>
 
-                {/* 🎭 MATCHED PHOTOS GALLERY - Displayed after successful face scan */}
-                {matchedPhotos.length > 0 && (
-                    <div style={{
-                        width: '100%',
-                        maxWidth: '1200px',
-                        margin: '0 auto 30px auto',
-                        padding: '0 20px'
-                    }}>
-                        <div style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            marginBottom: '20px'
-                        }}>
-                            <h2 style={{
-                                color: '#fff',
-                                fontSize: '22px',
-                                margin: 0,
+                {/* 🎭 MATCHED PHOTOS — compact reopen chip (results live in the modal) */}
+                {matchedPhotos.length > 0 && !showMatchedModal && (
+                    <div style={{ width: '100%', maxWidth: '1200px', margin: '0 auto 20px auto', padding: '0 20px' }}>
+                        <button
+                            onClick={() => { setMatchedView('FOLDERS'); setActiveMatchedGroup(null); setShowMatchedModal(true); }}
+                            style={{
+                                background: 'linear-gradient(135deg, rgba(212,175,55,0.2), rgba(212,175,55,0.05))',
+                                border: '1px solid rgba(212, 175, 55, 0.5)',
+                                color: '#FFD700',
+                                padding: '12px 22px',
+                                borderRadius: '14px',
+                                fontSize: '14px',
+                                fontWeight: 'bold',
+                                cursor: 'pointer',
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '10px'
-                            }}>
-                                <span style={{ fontSize: '26px' }}>🎭</span> Your Matched Photos
-                            </h2>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                                <button
-                                    onClick={toggleSelectAllFacePhotos}
-                                    style={{
-                                        background: 'rgba(255, 215, 0, 0.15)',
-                                        color: '#FFD700',
-                                        border: '1px solid rgba(255, 215, 0, 0.4)',
-                                        padding: '8px 16px',
-                                        borderRadius: '20px',
-                                        fontSize: '12px',
-                                        fontWeight: 'bold',
-                                        cursor: 'pointer',
-                                        transition: 'all 0.3s ease'
-                                    }}
-                                >
-                                    {faceSelected.length === matchedPhotos.length && matchedPhotos.length > 0 ? 'Deselect All' : 'Select All'}
-                                </button>
-                                <button
-                                    onClick={() => { setMatchedPhotos([]); setFaceSelected([]); }}
-                                style={{
-                                    background: 'rgba(255, 255, 255, 0.1)',
-                                    color: '#fff',
-                                    border: '1px solid rgba(255, 255, 255, 0.2)',
-                                    padding: '8px 16px',
-                                    borderRadius: '20px',
-                                    fontSize: '12px',
-                                    fontWeight: 'bold',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.3s ease'
-                                }}
-                                onMouseEnter={(e) => {
-                                    e.currentTarget.style.background = 'rgba(231, 76, 60, 0.2)';
-                                    e.currentTarget.style.borderColor = '#e74c3c';
-                                }}
-                                onMouseLeave={(e) => {
-                                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)';
-                                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.2)';
-                                }}
-                            >
-                                Clear Results
-                            </button>
-                            </div>
-                        </div>
-
-                        <div style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
-                            gap: '20px'
-                        }}>
-                            {matchedPhotos.map((photo, index) => (
-                                <div
-                                    key={index}
-                                    style={{
-                                        background: 'linear-gradient(145deg, #1a1813, #0a0a0a)',
-                                        border: '1px solid rgba(212, 175, 55, 0.3)',
-                                        borderRadius: '16px',
-                                        overflow: 'hidden',
-                                        transition: 'all 0.3s ease',
-                                        cursor: 'pointer',
-                                        position: 'relative'
-                                    }}
-                                    onMouseEnter={(e) => {
-                                        e.currentTarget.style.transform = 'translateY(-5px)';
-                                        e.currentTarget.style.boxShadow = '0 10px 30px rgba(212, 175, 55, 0.2)';
-                                        e.currentTarget.style.borderColor = '#d4af37';
-                                    }}
-                                    onMouseLeave={(e) => {
-                                        e.currentTarget.style.transform = 'translateY(0)';
-                                        e.currentTarget.style.boxShadow = 'none';
-                                        e.currentTarget.style.borderColor = 'rgba(212, 175, 55, 0.3)';
-                                    }}
-                                >
-                                    <div style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 2, background: 'rgba(0,0,0,0.55)', borderRadius: '8px', padding: '4px' }}>
-                                        <input type="checkbox" checked={faceSelected.includes(photo.url)} onChange={() => toggleFacePhoto(photo.url)} style={{ width: '18px', height: '18px', cursor: 'pointer' }} />
-                                    </div>
-                                    <img
-                                        src={photo.url}
-                                        alt={`Matched photo ${index + 1}`}
-                                        style={{
-                                            width: '100%',
-                                            height: '200px',
-                                            objectFit: 'cover'
-                                        }}
-                                    />
-                                    <div style={{
-                                        padding: '15px'
-                                    }}>
-                                        <h4 style={{
-                                            color: '#fff',
-                                            fontSize: '14px',
-                                            margin: '0 0 8px 0',
-                                            fontWeight: 'bold'
-                                        }}>
-                                            {photo.folderName}
-                                        </h4>
-                                        <div style={{
-                                            display: 'flex',
-                                            justifyContent: 'space-between',
-                                            alignItems: 'center'
-                                        }}>
-                                            <span style={{
-                                                color: '#aaa',
-                                                fontSize: '12px'
-                                            }}>
-                                                {photo.date}
-                                            </span>
-                                            <span style={{
-                                                background: 'linear-gradient(135deg, #2ecc71, #27ae60)',
-                                                color: '#fff',
-                                                padding: '4px 10px',
-                                                borderRadius: '12px',
-                                                fontSize: '11px',
-                                                fontWeight: 'bold'
-                                            }}>
-                                                {photo.confidence}% Match
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
+                                gap: '10px',
+                                transition: 'all 0.3s ease'
+                            }}
+                        >
+                            🎭 View {matchedPhotos.length} Matched Photo{matchedPhotos.length === 1 ? '' : 's'}
+                        </button>
                     </div>
                 )}
 
@@ -5201,18 +5156,6 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                     <button onClick={() => setShowPushPrompt(false)} style={{ background: 'none', border: 'none', color: '#888', fontSize: '16px', cursor: 'pointer', padding: '0 2px' }}>✕</button>
                 </div>
             )}
-            {/* 🎭 FACE FIND FLOATING ACTION BAR */}
-            {faceSelected.length > 0 && activeSessionId && (
-                <div style={{ position: 'fixed', bottom: '90px', left: '50%', transform: 'translateX(-50%)', zIndex: 9998, display: 'flex', gap: '10px', background: 'rgba(20,20,25,0.95)', backdropFilter: 'blur(12px)', border: '1px solid rgba(255,215,0,0.35)', borderRadius: '16px', padding: '10px 14px', boxShadow: '0 12px 40px rgba(0,0,0,0.6)', width: 'calc(100% - 32px)', maxWidth: '520px', justifyContent: 'center', boxSizing: 'border-box' }}>
-                    <style>{`.face-action-btn { transition: all 0.25s ease; } .face-action-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(245,158,11,0.4); } .face-action-btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none !important; }`}</style>
-                    <button className="face-action-btn" onClick={handleFaceAddToFolder} disabled={faceSaving} style={{ padding: '10px 16px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '12px', cursor: faceSaving ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
-                        📁 Add to Folder ({faceSelected.length})
-                    </button>
-                    <button className="face-action-btn" onClick={handleFaceAddAndDownload} disabled={faceSaving} style={{ padding: '10px 16px', background: 'linear-gradient(135deg, #2ecc71, #27ae60)', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '12px', cursor: faceSaving ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
-                        ⚡ Add & Download ({faceSelected.length})
-                    </button>
-                </div>
-            )}
             {/* 🎟️ LIVE EVENTS MODAL */}
             {showLiveEventsModal && (
                 <div onClick={() => setShowLiveEventsModal(false)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(6px)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
@@ -5766,6 +5709,111 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                     `}</style>
                 </div>
             )}
+
+            {/* 🎭 MATCHED PHOTOS MODAL — Folder-based Face Scan results */}
+            {showMatchedModal && matchedPhotos.length > 0 && (() => {
+                const groups = getMatchedGroups();
+                const currentGroup = matchedView === 'GRID' ? activeMatchedGroup : null;
+                const gridPhotos = currentGroup ? currentGroup.photos : [];
+                const gridAllSelected = gridPhotos.length > 0 && gridPhotos.every(p => faceSelected.includes(p.url));
+                const busy = !!faceActionLoading || faceSaving;
+                const btnBase = { padding: '10px 12px', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '12px', cursor: busy ? 'wait' : 'pointer', whiteSpace: 'nowrap', opacity: busy ? 0.6 : 1 };
+                return (
+                    <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(10, 10, 10, 0.95)', zIndex: 9999999, display: 'flex', justifyContent: 'center', alignItems: 'center', backdropFilter: 'blur(10px)' }}>
+                        <div style={{ background: 'linear-gradient(145deg, #1a1813, #0a0a0a)', border: '1px solid rgba(212, 175, 55, 0.3)', borderRadius: '25px', width: '95%', maxWidth: '720px', maxHeight: '92vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 60px rgba(212, 175, 55, 0.2)', overflow: 'hidden' }}>
+                            {/* Header */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid rgba(255,255,255,0.08)', flexShrink: 0, gap: '10px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                    {matchedView === 'GRID' && (
+                                        <button onClick={() => { setMatchedView('FOLDERS'); setActiveMatchedGroup(null); }} style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', color: '#fff', borderRadius: '10px', padding: '6px 12px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer', flexShrink: 0 }}>← Back</button>
+                                    )}
+                                    <h2 style={{ color: '#fff', margin: 0, fontSize: '17px', fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                        {matchedView === 'GRID' ? (currentGroup?.name || 'Photos') : '🎭 Matched Photos'}
+                                    </h2>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                                    <span style={{ color: '#FFD700', fontSize: '12px', fontWeight: 'bold' }}>{matchedPhotos.length} photo{matchedPhotos.length === 1 ? '' : 's'}</span>
+                                    <button onClick={closeMatchedModal} style={{ background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', width: '34px', height: '34px', borderRadius: '50%', cursor: 'pointer', fontSize: '15px' }}>✖</button>
+                                </div>
+                            </div>
+
+                            {/* Body */}
+                            <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', WebkitOverflowScrolling: 'touch' }}>
+                                {matchedView === 'FOLDERS' ? (
+                                    groups.length === 0 ? (
+                                        <div style={{ color: '#888', textAlign: 'center', padding: '40px 0', fontSize: '14px' }}>No matched photos found.</div>
+                                    ) : groups.map(g => (
+                                        <button
+                                            key={g.key}
+                                            onClick={() => openMatchedGroup(g)}
+                                            style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '14px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '16px', padding: '12px', marginBottom: '12px', cursor: 'pointer', textAlign: 'left', boxSizing: 'border-box' }}
+                                        >
+                                            <img src={g.photos[0].url} alt={g.name} style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '12px', flexShrink: 0, background: '#000' }} />
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                <div style={{ color: '#fff', fontWeight: 'bold', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{g.name}</div>
+                                                <div style={{ color: '#888', fontSize: '11px', marginTop: '3px' }}>{g.photos.length} photo{g.photos.length === 1 ? '' : 's'}</div>
+                                            </div>
+                                            <span style={{ color: '#FFD700', fontSize: '20px', flexShrink: 0 }}>›</span>
+                                        </button>
+                                    ))
+                                ) : (
+                                    <>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                                            <span style={{ color: '#aaa', fontSize: '12px' }}>{gridPhotos.length} photo{gridPhotos.length === 1 ? '' : 's'} in this event</span>
+                                            <button
+                                                onClick={() => toggleSelectAllFacePhotos(gridPhotos)}
+                                                style={{ background: 'rgba(255,215,0,0.15)', color: '#FFD700', border: '1px solid rgba(255,215,0,0.4)', padding: '7px 14px', borderRadius: '16px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' }}
+                                            >
+                                                {gridAllSelected ? 'Deselect All' : 'Select All'}
+                                            </button>
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: '10px' }}>
+                                            {gridPhotos.map((photo) => {
+                                                const selected = faceSelected.includes(photo.url);
+                                                return (
+                                                    <div
+                                                        key={photo.url}
+                                                        onClick={() => toggleFacePhoto(photo.url)}
+                                                        style={{ position: 'relative', borderRadius: '12px', overflow: 'hidden', cursor: 'pointer', border: selected ? '2px solid #FFD700' : '2px solid rgba(255,255,255,0.08)', background: '#000' }}
+                                                    >
+                                                        <img src={photo.url} alt="Matched" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' }} />
+                                                        <div style={{ position: 'absolute', top: '8px', left: '8px', width: '24px', height: '24px', borderRadius: '8px', background: selected ? '#FFD700' : 'rgba(0,0,0,0.55)', border: '2px solid rgba(255,255,255,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#000', fontSize: '14px', fontWeight: 'bold' }}>
+                                                            {selected ? '✓' : ''}
+                                                        </div>
+                                                        {photo.confidence != null && (
+                                                            <div style={{ position: 'absolute', bottom: '8px', right: '8px', background: 'rgba(0,0,0,0.6)', color: '#2ecc71', borderRadius: '10px', padding: '3px 8px', fontSize: '10px', fontWeight: 'bold' }}>
+                                                                {photo.confidence}%
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+
+                            {/* Sticky bottom action bar */}
+                            <div style={{ flexShrink: 0, borderTop: '1px solid rgba(255,215,0,0.2)', background: 'rgba(15,15,20,0.98)', padding: '12px 16px' }}>
+                                <div style={{ background: 'rgba(52,152,219,0.12)', border: '1px solid rgba(52,152,219,0.35)', borderRadius: '10px', padding: '8px 12px', color: '#9ecfff', fontSize: '11px', lineHeight: 1.4, marginBottom: '10px', textAlign: 'center' }}>
+                                    Save to Snevio Photography to access &amp; download these photos anytime from your Home screen.
+                                </div>
+                                <div style={{ display: 'flex', gap: '8px' }}>
+                                    <button onClick={handleMatchedDownload} disabled={busy || faceSelected.length === 0} style={{ ...btnBase, flex: 1, background: 'linear-gradient(135deg, #3498db, #2980b9)', color: '#fff' }}>
+                                        ⬇ Download ({faceSelected.length})
+                                    </button>
+                                    <button onClick={handleMatchedSave} disabled={busy || faceSelected.length === 0} style={{ ...btnBase, flex: 1, background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff' }}>
+                                        {faceSaving && !faceActionLoading ? 'Saving…' : `📁 Add (${faceSelected.length})`}
+                                    </button>
+                                    <button onClick={handleMatchedSaveAndDownload} disabled={busy || faceSelected.length === 0} style={{ ...btnBase, flex: 1, background: 'linear-gradient(135deg, #2ecc71, #27ae60)', color: '#fff' }}>
+                                        {faceSaving && faceActionLoading === 'saveDownload' ? 'Saving…' : `⚡ Add & Download (${faceSelected.length})`}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* 🎯 QR SESSION MODALS */}
             {showQRClaimModal && activeSessionId && (

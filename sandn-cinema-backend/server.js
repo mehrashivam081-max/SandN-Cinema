@@ -6116,6 +6116,61 @@ app.post('/api/qr-session/:sessionId/save-to-folder', authenticateToken, async (
     }
 });
 
+// 12. Save arbitrary matched photos (e.g. Face Scan results) into the user's own folder (default: "Snevio Photography")
+app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
+    try {
+        const { photoUrls, folderName, mobile: bodyMobile } = req.body || {};
+        const mobile = bodyMobile || (req.user && req.user.mobile);
+        if (!mobile) return res.json({ success: false, message: 'Mobile required' });
+        if (!Array.isArray(photoUrls) || photoUrls.length === 0) return res.json({ success: false, message: 'No photos selected' });
+
+        const targetFolderName = (folderName || 'Snevio Photography').toString().slice(0, 60);
+
+        const account = await User.findOne({ mobile });
+        if (!account) return res.json({ success: false, message: 'User account not found' });
+
+        let data = account.uploadedData;
+        if (!Array.isArray(data)) data = (data && typeof data === 'object') ? Object.values(data) : [];
+        if (!Array.isArray(data)) data = [];
+
+        let folder = data.find(f => f && typeof f === 'object' && f.folderName === targetFolderName);
+        if (!folder) {
+            folder = {
+                folderName: targetFolderName,
+                files: [],
+                subFolders: [],
+                isDefault: targetFolderName === 'Snevio Photography',
+                downloadLimit: 0,
+                downloadCount: 0,
+                imageCost: 5,
+                videoCost: 10,
+                unlockValidity: '24 Hours',
+                uploaderName: 'Snevio',
+                uploaderRole: 'Snevio Official'
+            };
+            data.push(folder);
+        }
+        if (!Array.isArray(folder.files)) folder.files = [];
+
+        const existing = new Set(folder.files.map(f => (typeof f === 'string' ? f : (f && f.url) || '')));
+        const savedUrls = [];
+        for (const url of photoUrls) {
+            if (!url || existing.has(url)) continue;
+            folder.files.push(url);
+            existing.add(url);
+            savedUrls.push(url);
+        }
+
+        account.uploadedData = data;
+        await account.save({ strict: false });
+
+        res.json({ success: true, folderName: targetFolderName, savedCount: savedUrls.length, savedUrls });
+    } catch (error) {
+        console.error('❌ save-to-my-folder error:', error.message);
+        res.status(500).json({ success: false, message: 'Error saving photos: ' + error.message });
+    }
+});
+
 // --- START SERVER ---
 // 🛑 PURANA app.listen HATA DIYA, AB server.listen CHALEGA
 server.listen(PORT, async () => {
