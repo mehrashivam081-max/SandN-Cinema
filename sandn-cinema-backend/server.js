@@ -5476,18 +5476,31 @@ app.post('/api/face-scan', async (req, res) => {
             qrSessionsToScan.push(session);
             console.log(`📸 Found ${session.uploadedPhotos.length} photos in QR session`);
         } else if (mobile) {
-            // Auto-detect user's active QR sessions
-            console.log(`🔍 Auto-detecting QR sessions for user ${mobile}`);
+            // Auto-detect user's MOST RECENT active QR session only
+            console.log(`🔍 Auto-detecting latest QR session for user ${mobile}`);
             const activeSessions = await QrSession.find({
                 'registeredUsers.mobile': mobile,
                 isActive: true,
                 expiresAt: { $gt: new Date() }
             }).lean();
 
-            qrSessionsToScan.push(...activeSessions);
-            useQrSession = activeSessions.length > 0;
-            const qrPhotoCount = activeSessions.reduce((sum, s) => sum + (s.uploadedPhotos ? s.uploadedPhotos.length : 0), 0);
-            console.log(`📸 Found ${qrPhotoCount} photos across ${activeSessions.length} active QR sessions`);
+            // Pick the session the user registered into most recently
+            // (falls back to session createdAt when registration time is missing)
+            const regTime = (s) => {
+                const ru = (s.registeredUsers || []).find(u => u.mobile === mobile);
+                const t = ru && ru.registeredAt ? ru.registeredAt : s.createdAt;
+                const ms = t ? new Date(t).getTime() : 0;
+                return isNaN(ms) ? 0 : ms;
+            };
+            activeSessions.sort((a, b) => regTime(b) - regTime(a));
+            const latestSession = activeSessions[0] || null;
+
+            if (latestSession) {
+                qrSessionsToScan.push(latestSession);
+                useQrSession = true;
+            }
+            const qrPhotoCount = latestSession ? (latestSession.uploadedPhotos ? latestSession.uploadedPhotos.length : 0) : 0;
+            console.log(`📸 Latest QR session: ${latestSession ? latestSession.sessionId : 'none'} with ${qrPhotoCount} photos (${activeSessions.length} active sessions found)`);
         }
 
         // Regular mode - query User/Studio uploadedData.
@@ -5612,6 +5625,31 @@ app.post('/api/face-scan', async (req, res) => {
             for (const r of results) if (r) matchedPhotos.push(r);
             processedCount += batch.length;
             console.log(`🔄 Processed ${processedCount} photos so far`);
+        }
+
+        // Hide photos the user has already saved to any of their folders
+        if (mobile) {
+            try {
+                const me = await User.findOne({ mobile }).select('uploadedData').lean();
+                const savedUrls = new Set();
+                const myData = Array.isArray(me?.uploadedData) ? me.uploadedData : [];
+                for (const folder of myData) {
+                    if (!folder || typeof folder !== 'object') continue;
+                    for (const f of (folder.files || [])) savedUrls.add(typeof f === 'string' ? f : (f && f.url));
+                    for (const sf of (folder.subFolders || [])) {
+                        for (const f of ((sf && sf.files) || [])) savedUrls.add(typeof f === 'string' ? f : (f && f.url));
+                    }
+                }
+                const before = matchedPhotos.length;
+                for (let i = matchedPhotos.length - 1; i >= 0; i--) {
+                    if (matchedPhotos[i].url && savedUrls.has(matchedPhotos[i].url)) matchedPhotos.splice(i, 1);
+                }
+                if (before !== matchedPhotos.length) {
+                    console.log(`🧹 Filtered ${before - matchedPhotos.length} already-saved photos for ${mobile}`);
+                }
+            } catch (dedupeErr) {
+                console.error('⚠️ Saved-URL dedupe failed (non-fatal):', dedupeErr.message);
+            }
         }
 
         // Sort by confidence (highest first)
@@ -6125,6 +6163,7 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
         if (!Array.isArray(photoUrls) || photoUrls.length === 0) return res.json({ success: false, message: 'No photos selected' });
 
         const targetFolderName = (folderName || 'Snevio Photography').toString().slice(0, 60);
+        const isDefaultTarget = targetFolderName.trim().toLowerCase() === 'snevio photography';
 
         const account = await User.findOne({ mobile });
         if (!account) return res.json({ success: false, message: 'User account not found' });
@@ -6133,13 +6172,19 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
         if (!Array.isArray(data)) data = (data && typeof data === 'object') ? Object.values(data) : [];
         if (!Array.isArray(data)) data = [];
 
-        let folder = data.find(f => f && typeof f === 'object' && f.folderName === targetFolderName);
+        // The Home screen merges the FIRST folder named "Snevio Photography" OR the
+        // legacy "Stranger Photography" into the default folder — reuse that exact
+        // folder so saved photos actually render (avoids invisible duplicates).
+        let folder = isDefaultTarget
+            ? data.find(f => f && typeof f === 'object' &&
+                ['snevio photography', 'stranger photography'].includes((f.folderName || '').trim().toLowerCase()))
+            : data.find(f => f && typeof f === 'object' && f.folderName === targetFolderName);
         if (!folder) {
             folder = {
                 folderName: targetFolderName,
                 files: [],
                 subFolders: [],
-                isDefault: targetFolderName === 'Snevio Photography',
+                isDefault: isDefaultTarget,
                 downloadLimit: 0,
                 downloadCount: 0,
                 imageCost: 5,
@@ -6149,6 +6194,12 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
                 uploaderRole: 'Snevio Official'
             };
             data.push(folder);
+        } else if (isDefaultTarget) {
+            // Normalize legacy name and make sure the default folder is never expired/locked
+            folder.folderName = targetFolderName;
+            delete folder.expiryDate;
+            delete folder.expiresAt;
+            folder.isLocked = false;
         }
         if (!Array.isArray(folder.files)) folder.files = [];
 
