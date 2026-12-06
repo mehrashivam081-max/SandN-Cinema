@@ -133,6 +133,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     const [matchedView, setMatchedView] = useState('FOLDERS'); // 'FOLDERS' | 'GRID'
     const [activeMatchedGroup, setActiveMatchedGroup] = useState(null);
     const [faceActionLoading, setFaceActionLoading] = useState(''); // '', 'download', 'saveDownload'
+    const [faceActionMsg, setFaceActionMsg] = useState(null); // { type: 'success'|'error', text } — inline modal banner
     const pendingQrSaveRef = useRef(null);
     const extraSavedUrlsRef = useRef(new Set());
     const [scanError, setScanError] = useState(null);
@@ -412,13 +413,19 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         if (faceSelected.length === 0 || faceActionLoading || faceSaving) return;
         const urls = [...faceSelected];
         setFaceActionLoading('download');
+        setFaceActionMsg(null);
         try {
             await downloadFacePhotoUrls(urls);
             markFacePhotosDownloaded(urls);
-            showToast(`Downloaded ${urls.length} photo(s) ⬇️`, 'success');
+            setFaceSelected(prev => prev.filter(u => !urls.includes(u)));
+            const msg = `Downloaded ${urls.length} photo(s) ⬇️`;
+            setFaceActionMsg({ type: 'success', text: msg });
+            showToast(msg, 'success');
         } catch (e) {
             console.log('Face photo download failed:', e.message);
-            showToast(e?.response?.data?.message || e?.message || 'Download failed', 'error');
+            const msg = e?.response?.data?.message || e?.message || 'Download failed';
+            setFaceActionMsg({ type: 'error', text: msg });
+            showToast(msg, 'error');
         } finally {
             setFaceActionLoading('');
         }
@@ -443,23 +450,30 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         removeFacePhotosFromView(faceSelected);
         // Trigger the app's silent folder re-sync so Snevio Photography count updates instantly
         window.dispatchEvent(new Event('focus'));
-        showToast(`Saved ${res.data.savedCount ?? savedUrls.length} photo(s) to "Snevio Photography" 📁`, 'success');
+        const msg = `Saved ${res.data.savedCount ?? savedUrls.length} photo(s) to "Snevio Photography" 📁`;
+        setFaceActionMsg({ type: 'success', text: msg });
+        showToast(msg, 'success');
     };
 
     const handleMatchedSave = async () => {
         if (faceSelected.length === 0 || faceSaving || faceActionLoading) return;
         setFaceSaving(true);
         setFaceActionLoading('save');
+        setFaceActionMsg(null);
         try {
             const res = await saveFacePhotosToSnevio();
             if (res.data && res.data.success) {
                 applySavedFacePhotos(res);
             } else {
-                showToast((res.data && res.data.message) || 'Failed to save photos', 'error');
+                const msg = (res.data && res.data.message) || 'Failed to save photos';
+                setFaceActionMsg({ type: 'error', text: msg });
+                showToast(msg, 'error');
             }
         } catch (e) {
             console.log('Save-to-folder failed:', e.message);
-            showToast(e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography', 'error');
+            const msg = e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography';
+            setFaceActionMsg({ type: 'error', text: msg });
+            showToast(msg, 'error');
         } finally {
             setFaceSaving(false);
             setFaceActionLoading('');
@@ -471,19 +485,27 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         const urls = [...faceSelected];
         setFaceSaving(true);
         setFaceActionLoading('saveDownload');
+        setFaceActionMsg(null);
         try {
             const res = await saveFacePhotosToSnevio();
             if (res.data && res.data.success) {
                 applySavedFacePhotos(res);
                 await downloadFacePhotoUrls(urls);
                 markFacePhotosDownloaded(urls);
-                showToast(`Downloaded ${urls.length} photo(s) ⬇️`, 'success');
+                setFaceSelected(prev => prev.filter(u => !urls.includes(u)));
+                const msg = `Saved & downloaded ${urls.length} photo(s) ⬇️`;
+                setFaceActionMsg({ type: 'success', text: msg });
+                showToast(msg, 'success');
             } else {
-                showToast((res.data && res.data.message) || 'Failed to save photos', 'error');
+                const msg = (res.data && res.data.message) || 'Failed to save photos';
+                setFaceActionMsg({ type: 'error', text: msg });
+                showToast(msg, 'error');
             }
         } catch (e) {
             console.log('Save & download failed:', e.message);
-            showToast(e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography', 'error');
+            const msg = e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography';
+            setFaceActionMsg({ type: 'error', text: msg });
+            showToast(msg, 'error');
         } finally {
             setFaceSaving(false);
             setFaceActionLoading('');
@@ -5753,6 +5775,9 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                     else setFaceSelected(prev => [...new Set([...prev, ...gridUrls])]);
                 };
                 const busy = !!faceActionLoading || faceSaving;
+                // Count only selections that are still visible (downloaded/saved photos are hidden)
+                const visibleUrlSet = new Set(groups.flatMap(g => g.photos.map(p => p.url)));
+                const selCount = faceSelected.filter(u => visibleUrlSet.has(u)).length;
                 const openSnevioPhotography = () => {
                     const f = folders.find(x => x.folderName === 'Snevio Photography');
                     if (f) setActiveFolder(f);
@@ -5855,15 +5880,26 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                                 <div style={{ color: '#a89568', fontSize: '11px', textAlign: 'center', marginBottom: '10px', lineHeight: 1.4 }}>
                                     Added photos are saved permanently in Snevio Photography for anytime access.
                                 </div>
-                                <button onClick={handleMatchedSaveAndDownload} disabled={busy || faceSelected.length === 0} style={{ ...goldBtn, background: 'linear-gradient(135deg, #FFD700, #d4af37, #b8941f)', color: '#000', boxShadow: '0 6px 20px rgba(212,175,55,0.35)', marginBottom: '8px' }}>
-                                    {faceActionLoading === 'saveDownload' ? 'Saving & Downloading…' : `⚡ Add & Download (${faceSelected.length})`}
+                                {faceActionMsg && (
+                                    <div style={{
+                                        background: faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.12)' : 'rgba(231,76,60,0.12)',
+                                        border: `1px solid ${faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.5)' : 'rgba(231,76,60,0.5)'}`,
+                                        color: faceActionMsg.type === 'success' ? '#7dffb0' : '#ff9d94',
+                                        borderRadius: '10px', padding: '9px 12px', fontSize: '12px', fontWeight: 'bold',
+                                        textAlign: 'center', marginBottom: '10px', lineHeight: 1.4
+                                    }}>
+                                        {faceActionMsg.text}
+                                    </div>
+                                )}
+                                <button onClick={handleMatchedSaveAndDownload} disabled={busy || selCount === 0} style={{ ...goldBtn, background: 'linear-gradient(135deg, #FFD700, #d4af37, #b8941f)', color: '#000', boxShadow: '0 6px 20px rgba(212,175,55,0.35)', marginBottom: '8px' }}>
+                                    {faceActionLoading === 'saveDownload' ? 'Saving & Downloading…' : `⚡ Add & Download (${selCount})`}
                                 </button>
                                 <div style={{ display: 'flex', gap: '8px' }}>
-                                    <button onClick={handleMatchedSave} disabled={busy || faceSelected.length === 0} style={{ ...darkBtn, flex: 1 }}>
-                                        {faceActionLoading === 'save' ? 'Saving…' : `📁 Add to Snevio (${faceSelected.length})`}
+                                    <button onClick={handleMatchedSave} disabled={busy || selCount === 0} style={{ ...darkBtn, flex: 1 }}>
+                                        {faceActionLoading === 'save' ? 'Saving…' : `📁 Add to Snevio (${selCount})`}
                                     </button>
-                                    <button onClick={handleMatchedDownload} disabled={busy || faceSelected.length === 0} style={{ ...darkBtn, flex: 1 }}>
-                                        {faceActionLoading === 'download' ? 'Downloading…' : `⬇ Download (${faceSelected.length})`}
+                                    <button onClick={handleMatchedDownload} disabled={busy || selCount === 0} style={{ ...darkBtn, flex: 1 }}>
+                                        {faceActionLoading === 'download' ? 'Downloading…' : `⬇ Download (${selCount})`}
                                     </button>
                                 </div>
                             </div>

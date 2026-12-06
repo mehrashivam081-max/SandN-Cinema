@@ -152,6 +152,7 @@ app.use((req, res, next) => {
         '/api/face-scan',
         '/api/qr-session',
         '/api/push',
+        '/api/save-to-my-folder',
         '/api/studio/'
     ];
     
