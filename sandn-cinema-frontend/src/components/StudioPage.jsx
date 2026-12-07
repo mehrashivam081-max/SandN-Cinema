@@ -18,7 +18,7 @@ const cleanPublicProfile = (raw) => {
     const s = (r.socialLinks && typeof r.socialLinks === 'object') ? r.socialLinks : {};
     const v = (r.visibility && typeof r.visibility === 'object') ? r.visibility : {};
     return {
-        tagline: safeText(r.tagline), bio: safeText(r.bio), coverImage: safeText(r.coverImage),
+        tagline: safeText(r.tagline), bio: safeText(r.bio), coverImage: safeText(r.coverImage), logoUrl: safeText(r.logoUrl),
         city: safeText(r.city), mapsUrl: safeText(r.mapsUrl), whatsappNumber: safeText(r.whatsappNumber),
         socialLinks: {
             instagram: safeText(s.instagram), youtube: safeText(s.youtube),
@@ -26,6 +26,7 @@ const cleanPublicProfile = (raw) => {
         },
         services: Array.isArray(r.services) ? r.services.filter(x => x && typeof x === 'object').map(x => ({ title: safeText(x.title), price: safeText(x.price) })).filter(x => x.title || x.price) : [],
         portfolioImages: Array.isArray(r.portfolioImages) ? r.portfolioImages.filter(u => typeof u === 'string' && u.trim()).slice(0, 12) : [],
+        posts: Array.isArray(r.posts) ? r.posts.filter(p => p && typeof p.text === 'string' && p.text.trim()).map(p => ({ id: p.id || '', text: safeText(p.text), date: safeText(p.date), createdAt: p.createdAt || '' })) : [],
         visibility: {
             showBio: v.showBio !== false, showActivity: v.showActivity !== false, showPortfolio: v.showPortfolio !== false,
             showServices: v.showServices !== false, showContactButtons: v.showContactButtons !== false, showSocialLinks: v.showSocialLinks !== false
@@ -38,6 +39,8 @@ const getCleanUrl = (filePath) => {
     if (filePath.startsWith('http')) return filePath;
     return `${SERVER_URL}${filePath.replace(/\\/g, '/')}`;
 };
+
+const inqInput = { width: '100%', padding: '11px 13px', background: '#14141c', border: '1px solid rgba(212,175,55,0.3)', borderRadius: '10px', color: '#eee', fontSize: '14px', boxSizing: 'border-box', outline: 'none' };
 
 const Spinner = () => (
     <div style={{ minHeight: '100vh', background: '#0a0a0a', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px' }}>
@@ -70,6 +73,10 @@ const StudioPage = () => {
     const [previewMedia, setPreviewMedia] = useState(null);
     const [lightboxIndex, setLightboxIndex] = useState(null);
     const [studioEvents, setStudioEvents] = useState([]);
+    const [showInquiry, setShowInquiry] = useState(false);
+    const [inquiry, setInquiry] = useState({ name: '', phone: '', eventDate: '', eventType: 'Wedding', message: '' });
+    const [inquiryStatus, setInquiryStatus] = useState('idle'); // idle | sending | sent | error
+    const [inquiryError, setInquiryError] = useState('');
 
     const pp = studioData ? cleanPublicProfile(studioData.publicProfile) : null;
     const portfolio = pp ? pp.portfolioImages : [];
@@ -143,6 +150,36 @@ const StudioPage = () => {
     const bookShootLink = waDigits ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hi! I'd like to book a shoot with ${safeText(studioData.studioName)}.`)}` : '';
     const hasContact = pp.visibility.showContactButtons && (waLink || callLink || mapsLink);
 
+    const submitInquiry = async () => {
+        if (!inquiry.name.trim() || !inquiry.phone.trim()) {
+            setInquiryError('Please enter your name and phone number.');
+            return;
+        }
+        setInquiryStatus('sending'); setInquiryError('');
+        try {
+            const res = await axios.post(`${API_ORIGIN}/api/studio/${encodeURIComponent(studioName)}/inquiry`, {
+                name: inquiry.name.trim(), phone: inquiry.phone.trim(),
+                eventDate: inquiry.eventDate, eventType: inquiry.eventType, message: inquiry.message.trim()
+            });
+            if (res.data && res.data.success) {
+                setInquiryStatus('sent');
+            } else {
+                setInquiryStatus('error');
+                setInquiryError((res.data && res.data.message) || 'Could not send inquiry.');
+            }
+        } catch (e) {
+            setInquiryStatus('error');
+            setInquiryError((e.response && e.response.data && e.response.data.message) || 'Network error — please try again.');
+        }
+    };
+
+    const inquiryWhatsAppLink = () => {
+        const digits = waDigits;
+        if (!digits) return '';
+        const text = encodeURIComponent(`Hi! I just sent a booking inquiry via your Snevio page.\nName: ${inquiry.name}\nPhone: ${inquiry.phone}${inquiry.eventType ? `\nEvent: ${inquiry.eventType}` : ''}${inquiry.eventDate ? `\nDate: ${inquiry.eventDate}` : ''}${inquiry.message ? `\nNote: ${inquiry.message}` : ''}`);
+        return `https://wa.me/${digits}?text=${text}`;
+    };
+
     const socialLinks = [
         ['instagram', pp.socialLinks.instagram],
         ['youtube', pp.socialLinks.youtube],
@@ -175,7 +212,9 @@ const StudioPage = () => {
 
                 <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', width: '100%' }}>
                     <div style={{ width: '104px', height: '104px', borderRadius: '50%', border: '3px solid #FFD700', background: '#1a1a1a', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', boxShadow: '0 0 0 6px rgba(255,215,0,0.12), 0 10px 30px rgba(0,0,0,0.6)' }}>
-                        {studioData.profileImage ? (
+                        {pp.logoUrl ? (
+                            <img src={getCleanUrl(pp.logoUrl)} alt="Studio Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        ) : studioData.profileImage ? (
                             <img src={getCleanUrl(studioData.profileImage)} alt="Studio" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
                             <span style={{ fontSize: '42px' }}>📸</span>
@@ -186,7 +225,7 @@ const StudioPage = () => {
                     </h1>
                     {pp.tagline && <p style={{ margin: 0, color: '#FFD700', fontSize: '15px', fontWeight: 600, letterSpacing: '0.5px' }}>{pp.tagline}</p>}
                     {cityLine && <p style={{ margin: 0, color: '#bbb', fontSize: '14px' }}>📍 {cityLine}</p>}
-                    <button onClick={() => bookShootLink ? window.open(bookShootLink, '_blank', 'noopener,noreferrer') : navigate('/login')} style={{ marginTop: '8px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', padding: '11px 30px', borderRadius: '30px', fontWeight: 'bold', fontSize: '14px', cursor: 'pointer', boxShadow: '0 6px 18px rgba(245,158,11,0.4)' }}>
+                    <button onClick={() => { setInquiry({ name: '', phone: '', eventDate: '', eventType: 'Wedding', message: '' }); setInquiryStatus('idle'); setInquiryError(''); setShowInquiry(true); }} style={{ marginTop: '8px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', padding: '11px 30px', borderRadius: '30px', fontWeight: 'bold', fontSize: '14px', cursor: 'pointer', boxShadow: '0 6px 18px rgba(245,158,11,0.4)' }}>
                         Book a Shoot
                     </button>
                 </div>
@@ -272,24 +311,39 @@ const StudioPage = () => {
                     </div>
                 )}
 
-                {/* RECENT ACTIVITY (real posts only — hidden when empty) */}
-                {pp.visibility.showActivity && posts.length > 0 && (
+                {/* RECENT ACTIVITY (studio updates + real posts — hidden when both empty) */}
+                {pp.visibility.showActivity && (pp.posts.length > 0 || posts.length > 0) && (
                     <div>
                         <SectionTitle>Recent Activity</SectionTitle>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
-                            {posts.map((post, idx) => (
-                                <div key={post._id || idx} onClick={() => setPreviewMedia(post)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.15)', background: '#111' }}>
-                                    {post.fileType === 'video' ? (
-                                        <>
-                                            <video src={getCleanUrl(post.file)} muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
-                                            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px' }}>▶️</div>
-                                        </>
-                                    ) : (
-                                        <img src={getCleanUrl(post.file)} alt={safeText(post.description) || 'Post'} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                                    )}
-                                </div>
-                            ))}
-                        </div>
+                        {pp.posts.length > 0 && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: posts.length > 0 ? '18px' : 0 }}>
+                                {pp.posts.map((p) => (
+                                    <div key={p.id || p.text} style={{ ...cardStyle, padding: '14px 18px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                        <span style={{ fontSize: '20px' }}>📢</span>
+                                        <div>
+                                            <p style={{ margin: 0, color: '#fff', fontSize: '14px', fontWeight: 600 }}>{p.text}</p>
+                                            {p.date && <p style={{ margin: '3px 0 0', color: '#9a8a4a', fontSize: '11px' }}>{p.date}</p>}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        {posts.length > 0 && (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
+                                {posts.map((post, idx) => (
+                                    <div key={post._id || idx} onClick={() => setPreviewMedia(post)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.15)', background: '#111' }}>
+                                        {post.fileType === 'video' ? (
+                                            <>
+                                                <video src={getCleanUrl(post.file)} muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
+                                                <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px' }}>▶️</div>
+                                            </>
+                                        ) : (
+                                            <img src={getCleanUrl(post.file)} alt={safeText(post.description) || 'Post'} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -318,6 +372,47 @@ const StudioPage = () => {
                     SNE<span style={{ color: '#FFD700' }}>VIO</span>
                 </h2>
             </div>
+
+            {/* BOOK A SHOOT — QUICK INQUIRY POPUP (Black & Gold) */}
+            {showInquiry && (
+                <div onClick={() => inquiryStatus !== 'sending' && setShowInquiry(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(6px)', zIndex: 999998, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '18px' }}>
+                    <div onClick={(e) => e.stopPropagation()} style={{ background: '#0d0d10', border: '1px solid rgba(212,175,55,0.35)', borderRadius: '20px', width: '100%', maxWidth: '420px', padding: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.7)' }}>
+                        {inquiryStatus === 'sent' ? (
+                            <div style={{ textAlign: 'center', padding: '10px 0' }}>
+                                <div style={{ fontSize: '44px', marginBottom: '10px' }}>✅</div>
+                                <h3 style={{ color: '#ffd700', margin: '0 0 8px', fontSize: '18px' }}>Inquiry Sent!</h3>
+                                <p style={{ color: '#bbb', fontSize: '13px', margin: '0 0 18px', lineHeight: 1.5 }}>The studio has received your details and will contact you soon.</p>
+                                {inquiryWhatsAppLink() && (
+                                    <a href={inquiryWhatsAppLink()} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-block', padding: '11px 24px', background: '#25D366', color: '#fff', borderRadius: '30px', fontWeight: 'bold', fontSize: '13px', textDecoration: 'none', marginBottom: '10px' }}>💬 Continue on WhatsApp</a>
+                                )}
+                                <br />
+                                <button onClick={() => setShowInquiry(false)} style={{ marginTop: '8px', background: 'transparent', border: '1px solid rgba(212,175,55,0.4)', color: '#d4af37', borderRadius: '30px', padding: '9px 22px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer' }}>Close</button>
+                            </div>
+                        ) : (
+                            <>
+                                <h3 style={{ color: '#ffd700', margin: '0 0 4px', fontSize: '18px', textAlign: 'center' }}>🎭 Book a Shoot</h3>
+                                <p style={{ color: '#888', fontSize: '12px', textAlign: 'center', margin: '0 0 18px' }}>Tell {safeText(studioData.studioName)} about your event</p>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                    <input value={inquiry.name} onChange={(e) => setInquiry(p => ({ ...p, name: e.target.value }))} placeholder="Your Name *" style={inqInput} />
+                                    <input value={inquiry.phone} onChange={(e) => setInquiry(p => ({ ...p, phone: e.target.value }))} placeholder="Phone / WhatsApp *" type="tel" style={inqInput} />
+                                    <div style={{ display: 'flex', gap: '10px' }}>
+                                        <input value={inquiry.eventDate} onChange={(e) => setInquiry(p => ({ ...p, eventDate: e.target.value }))} type="date" style={{ ...inqInput, flex: 1 }} />
+                                        <select value={inquiry.eventType} onChange={(e) => setInquiry(p => ({ ...p, eventType: e.target.value }))} style={{ ...inqInput, flex: 1, cursor: 'pointer' }}>
+                                            {['Wedding', 'Pre-Wedding', 'Birthday', 'Corporate', 'Fashion / Portfolio', 'Maternity', 'Other'].map(t => <option key={t} value={t} style={{ background: '#14141c' }}>{t}</option>)}
+                                        </select>
+                                    </div>
+                                    <textarea value={inquiry.message} onChange={(e) => setInquiry(p => ({ ...p, message: e.target.value }))} placeholder="Tell us about your event (optional)" rows={3} style={{ ...inqInput, resize: 'vertical' }} />
+                                    {inquiryError && <p style={{ color: '#ff8a80', fontSize: '12px', margin: 0, fontWeight: 'bold' }}>{inquiryError}</p>}
+                                    <button onClick={submitInquiry} disabled={inquiryStatus === 'sending'} style={{ padding: '13px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '14px', cursor: inquiryStatus === 'sending' ? 'wait' : 'pointer' }}>
+                                        {inquiryStatus === 'sending' ? 'Sending...' : '📩 Send Inquiry'}
+                                    </button>
+                                    <button onClick={() => setShowInquiry(false)} disabled={inquiryStatus === 'sending'} style={{ background: 'none', border: 'none', color: '#888', fontSize: '12px', cursor: 'pointer' }}>Cancel</button>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
 
             {/* PORTFOLIO LIGHTBOX */}
             {lightboxIndex !== null && portfolio[lightboxIndex] && (

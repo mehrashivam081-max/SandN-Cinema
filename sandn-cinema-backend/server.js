@@ -3403,6 +3403,7 @@ const getSafePublicProfile = (raw) => {
         tagline: typeof r.tagline === 'string' ? r.tagline : '',
         bio: typeof r.bio === 'string' ? r.bio : '',
         coverImage: typeof r.coverImage === 'string' ? r.coverImage : '',
+        logoUrl: typeof r.logoUrl === 'string' ? r.logoUrl : '',
         city: typeof r.city === 'string' ? r.city : '',
         mapsUrl: typeof r.mapsUrl === 'string' ? r.mapsUrl : '',
         whatsappNumber: typeof r.whatsappNumber === 'string' ? r.whatsappNumber : '',
@@ -3414,6 +3415,12 @@ const getSafePublicProfile = (raw) => {
         },
         services: Array.isArray(r.services) ? r.services.filter(s => s && typeof s === 'object').slice(0, 30).map(s => ({ title: String(s.title || ''), price: String(s.price || '') })) : [],
         portfolioImages: Array.isArray(r.portfolioImages) ? r.portfolioImages.filter(u => typeof u === 'string' && u.trim()).slice(0, 12) : [],
+        posts: Array.isArray(r.posts) ? r.posts.filter(p => p && typeof p === 'object' && String(p.text || '').trim()).slice(0, 30).map(p => ({
+            id: String(p.id || ''),
+            text: String(p.text || '').slice(0, 300),
+            date: String(p.date || ''),
+            createdAt: p.createdAt || new Date()
+        })) : [],
         visibility: {
             showBio: vis.showBio !== false,
             showActivity: vis.showActivity !== false,
@@ -3497,6 +3504,7 @@ app.put('/api/studio/public-profile', authenticateToken, async (req, res) => {
             tagline: ppCleanStr(incoming.tagline, 160),
             bio: ppCleanStr(incoming.bio, 1500),
             coverImage: ppCleanStr(incoming.coverImage, 1000),
+            logoUrl: ppCleanStr(incoming.logoUrl, 1000),
             city: ppCleanStr(incoming.city, 120),
             mapsUrl: ppCleanStr(incoming.mapsUrl, 1000),
             whatsappNumber: ppCleanStr(incoming.whatsappNumber, 20),
@@ -3511,6 +3519,12 @@ app.put('/api/studio/public-profile', authenticateToken, async (req, res) => {
                 price: ppCleanStr(s && s.price, 120)
             })).filter(s => s.title || s.price),
             portfolioImages: portfolioIn.filter(u => typeof u === 'string' && u.trim()).slice(0, 12).map(u => u.trim()),
+            posts: (Array.isArray(incoming.posts) ? incoming.posts : []).filter(p => p && typeof p === 'object' && ppCleanStr(p.text, 300)).slice(0, 30).map(p => ({
+                id: ppCleanStr(p.id, 60) || `post_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                text: ppCleanStr(p.text, 300),
+                date: ppCleanStr(p.date, 40),
+                createdAt: p.createdAt || new Date()
+            })),
             visibility: {
                 showBio: visIn.showBio !== false,
                 showActivity: visIn.showActivity !== false,
@@ -3526,6 +3540,74 @@ app.put('/api/studio/public-profile', authenticateToken, async (req, res) => {
     } catch (err) {
         console.error('Public Profile Save Error:', err);
         res.status(500).json({ success: false, message: 'Server error saving public profile.' });
+    }
+});
+
+// ==========================================
+// 📥 BOOKING LEADS — public inquiry + studio view
+// ==========================================
+
+// Resolve a Studio doc from a mini-website slug (same hyphen→space logic as /studio-page)
+const findStudioBySlug = async (slugParam) => {
+    const rawParam = decodeURIComponent(String(slugParam || ''));
+    const searchName = rawParam.replace(/-/g, ' ').replace(/^\s+|\s+$/g, '').replace(/\s+/g, ' ');
+    if (!searchName) return null;
+    const escapedName = searchName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nameRegex = new RegExp(`^\\s*${escapedName}\\s*$`, 'i');
+    return Studio.findOne({ $or: [{ studioName: nameRegex }, { ownerName: nameRegex }] });
+};
+
+// Public: save a "Book a Shoot" inquiry lead (no auth — visitors aren't logged in)
+app.post('/api/studio/:studioSlug/inquiry', async (req, res) => {
+    try {
+        const studio = await findStudioBySlug(req.params.studioSlug);
+        if (!studio) return res.json({ success: false, message: 'Studio not found' });
+
+        const { name, phone, eventDate, eventType, message } = req.body || {};
+        const cleanName = ppCleanStr(name, 120);
+        const cleanPhone = ppCleanStr(phone, 30);
+        if (!cleanName || !cleanPhone) {
+            return res.json({ success: false, message: 'Name and phone are required' });
+        }
+
+        studio.leads = Array.isArray(studio.leads) ? studio.leads : [];
+        studio.leads.push({
+            name: cleanName,
+            phone: cleanPhone,
+            eventDate: ppCleanStr(eventDate, 60),
+            eventType: ppCleanStr(eventType, 120),
+            message: ppCleanStr(message, 1000),
+            createdAt: new Date()
+        });
+        if (studio.leads.length > 500) studio.leads = studio.leads.slice(-500);
+        await studio.save();
+
+        res.json({ success: true, message: 'Inquiry sent! The studio will contact you soon.' });
+    } catch (err) {
+        console.error('Studio inquiry error:', err);
+        res.status(500).json({ success: false, message: 'Could not send inquiry right now.' });
+    }
+});
+
+// Authenticated: studio fetches its own incoming leads
+app.get('/api/studio/leads', authenticateToken, async (req, res) => {
+    try {
+        const rawId = req.user.mobile || req.user.email || '';
+        const cleanId = getCleanMobile(rawId);
+        const query = rawId.includes('@')
+            ? { email: cleanId.toLowerCase() }
+            : { mobile: { $in: Array.from(new Set([rawId, cleanId].filter(Boolean))) } };
+        const studio = await Studio.findOne(query).select('leads studioName ownerName');
+        if (!studio) return res.json({ success: false, message: 'Studio account not found' });
+
+        const leads = (Array.isArray(studio.leads) ? studio.leads : [])
+            .slice()
+            .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+            .slice(0, 200);
+        res.json({ success: true, leads, studioName: studio.studioName || studio.ownerName || '' });
+    } catch (err) {
+        console.error('Studio leads fetch error:', err);
+        res.status(500).json({ success: false, message: 'Failed to fetch leads.' });
     }
 });
 

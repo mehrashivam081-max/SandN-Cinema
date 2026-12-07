@@ -86,6 +86,11 @@ const StudioDashboard = ({ user, onLogout }) => {
     const [miniSiteSaving, setMiniSiteSaving] = useState(false);
     const [miniSiteUploading, setMiniSiteUploading] = useState('');
     const [miniSiteMsg, setMiniSiteMsg] = useState(null);
+    const [miniSiteTab, setMiniSiteTab] = useState('brand'); // brand | services | updates | social
+    const [miniSiteLeads, setMiniSiteLeads] = useState([]);
+    const [miniSiteLeadsLoading, setMiniSiteLeadsLoading] = useState(false);
+    const [miniSiteLinkCopied, setMiniSiteLinkCopied] = useState(false);
+    const qrCardRef = useRef(null);
     
     // 🔥 NEW: AUDIO vs VIDEO TOGGLE & 500MB CHECKER
     const [uploadMode, setUploadMode] = useState('AUDIO'); // Default 'AUDIO' rakhna safe hai
@@ -424,11 +429,12 @@ const StudioDashboard = ({ user, onLogout }) => {
         const s = r.socialLinks || {};
         const v = r.visibility || {};
         return {
-            tagline: r.tagline || '', bio: r.bio || '', coverImage: r.coverImage || '', city: r.city || '',
+            tagline: r.tagline || '', bio: r.bio || '', coverImage: r.coverImage || '', logoUrl: r.logoUrl || '', city: r.city || '',
             mapsUrl: r.mapsUrl || '', whatsappNumber: r.whatsappNumber || '',
             socialLinks: { instagram: s.instagram || '', youtube: s.youtube || '', website: s.website || '', externalPortfolio: s.externalPortfolio || '' },
             services: Array.isArray(r.services) ? r.services.map(x => ({ title: (x && x.title) || '', price: (x && x.price) || '' })) : [],
             portfolioImages: Array.isArray(r.portfolioImages) ? r.portfolioImages.filter(u => typeof u === 'string' && u).slice(0, 12) : [],
+            posts: Array.isArray(r.posts) ? r.posts.filter(p => p && p.text).map(p => ({ id: p.id || `post_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, text: p.text || '', date: p.date || '' })) : [],
             visibility: {
                 showBio: v.showBio !== false, showActivity: v.showActivity !== false, showPortfolio: v.showPortfolio !== false,
                 showServices: v.showServices !== false, showContactButtons: v.showContactButtons !== false, showSocialLinks: v.showSocialLinks !== false
@@ -441,7 +447,9 @@ const StudioDashboard = ({ user, onLogout }) => {
     const openMiniSiteManager = () => {
         setMiniSiteForm(buildMiniSiteForm(studioProfile.publicProfile));
         setMiniSiteMsg(null);
+        setMiniSiteTab('brand');
         setShowMiniSiteModal(true);
+        fetchMiniSiteLeads();
     };
 
     const updateMiniSite = (patch) => setMiniSiteForm(prev => ({ ...prev, ...patch }));
@@ -507,6 +515,136 @@ const StudioDashboard = ({ user, onLogout }) => {
             }
             setMiniSiteMsg({ type: 'error', text: msg });
         } finally { setMiniSiteSaving(false); }
+    };
+
+    // ---- Mini-Website extras: logo, posts, leads, share actions ----
+    const getMiniSiteUrl = () => `${window.location.origin}${window.location.pathname}#/studio/${getMiniSiteSlug()}`;
+
+    const handleMiniSiteLogoUpload = async (file) => {
+        if (!file || !file.type.startsWith('image/')) return;
+        setMiniSiteUploading('logo'); setMiniSiteMsg(null);
+        try {
+            const url = await uploadMiniSiteImage(file);
+            updateMiniSite({ logoUrl: url });
+        } catch (e) {
+            setMiniSiteMsg({ type: 'error', text: `Logo upload failed: ${e.message}` });
+        } finally { setMiniSiteUploading(''); }
+    };
+
+    const addMiniSitePost = () => {
+        setMiniSiteForm(prev => ({
+            ...prev,
+            posts: [{ id: `post_${Date.now()}`, text: '', date: new Date().toISOString().slice(0, 10) }, ...(prev.posts || [])].slice(0, 30)
+        }));
+    };
+    const updateMiniSitePost = (id, patch) => setMiniSiteForm(prev => ({ ...prev, posts: (prev.posts || []).map(p => p.id === id ? { ...p, ...patch } : p) }));
+    const removeMiniSitePost = (id) => setMiniSiteForm(prev => ({ ...prev, posts: (prev.posts || []).filter(p => p.id !== id) }));
+
+    const fetchMiniSiteLeads = async () => {
+        setMiniSiteLeadsLoading(true);
+        try {
+            const res = await axios.get(`${API_ORIGIN}/api/studio/leads`, { headers: { 'Authorization': `Bearer ${getValidToken()}` } });
+            if (res.data && res.data.success) setMiniSiteLeads(res.data.leads || []);
+        } catch (e) { /* leads optional */ }
+        finally { setMiniSiteLeadsLoading(false); }
+    };
+
+    const copyMiniSiteLink = async () => {
+        const url = getMiniSiteUrl();
+        try {
+            await navigator.clipboard.writeText(url);
+        } catch (e) {
+            const ta = document.createElement('textarea');
+            ta.value = url; document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); } catch (_) {}
+            document.body.removeChild(ta);
+        }
+        setMiniSiteLinkCopied(true);
+        setTimeout(() => setMiniSiteLinkCopied(false), 2000);
+    };
+
+    // Black & Gold digital visiting card PNG (QR + studio name + URL)
+    const downloadQrCard = async () => {
+        const svgEl = qrCardRef.current && qrCardRef.current.querySelector('svg');
+        if (!svgEl) { setMiniSiteMsg({ type: 'error', text: 'QR not ready yet — try again in a second.' }); return; }
+        try {
+            const svgStr = new XMLSerializer().serializeToString(svgEl);
+            const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+            const url = URL.createObjectURL(svgBlob);
+            const img = new Image();
+            await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
+
+            const W = 1080, H = 1350;
+            const canvas = document.createElement('canvas');
+            canvas.width = W; canvas.height = H;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#0d0d10'; ctx.fillRect(0, 0, W, H);
+            // gold border
+            ctx.strokeStyle = 'rgba(212,175,55,0.65)'; ctx.lineWidth = 6;
+            ctx.strokeRect(30, 30, W - 60, H - 60);
+            ctx.strokeStyle = 'rgba(212,175,55,0.25)'; ctx.lineWidth = 2;
+            ctx.strokeRect(48, 48, W - 96, H - 96);
+            // top accent line
+            ctx.fillStyle = '#d4af37';
+            ctx.fillRect(W / 2 - 160, 96, 320, 5);
+
+            const studioName = (studioProfile.studioName || user.ownerName || 'Studio').toString();
+            const tagline = (miniSiteForm.tagline || '').toString();
+            const siteUrl = getMiniSiteUrl();
+
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            // studio name (auto-shrink)
+            let nameSize = 58;
+            ctx.font = `bold ${nameSize}px Arial, sans-serif`;
+            while (ctx.measureText(studioName).width > W - 220 && nameSize > 30) {
+                nameSize -= 4;
+                ctx.font = `bold ${nameSize}px Arial, sans-serif`;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(studioName, W / 2, 210);
+            if (tagline) {
+                ctx.fillStyle = '#d4af37';
+                ctx.font = 'italic 30px Arial, sans-serif';
+                ctx.fillText(tagline.slice(0, 60), W / 2, 280);
+            }
+
+            // QR on white card
+            const qrSize = 460, qrX = (W - qrSize) / 2, qrY = 360;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath(); ctx.roundRect(qrX - 30, qrY - 30, qrSize + 60, qrSize + 60, 28); ctx.fill();
+            ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
+
+            ctx.fillStyle = '#e8c96a';
+            ctx.font = 'bold 30px Arial, sans-serif';
+            ctx.fillText('Scan to Visit Our Portfolio', W / 2, qrY + qrSize + 90);
+            ctx.fillStyle = '#9a8a4a';
+            ctx.font = '24px Arial, sans-serif';
+            const shortUrl = siteUrl.replace(/^https?:\/\//, '');
+            ctx.fillText(shortUrl.slice(0, 60), W / 2, qrY + qrSize + 140);
+            ctx.fillStyle = 'rgba(212,175,55,0.5)';
+            ctx.font = '22px Arial, sans-serif';
+            ctx.fillText('POWERED BY SNEVIO', W / 2, H - 90);
+
+            URL.revokeObjectURL(url);
+            saveAs(canvas.toDataURL('image/png'), `snevio-card-${getMiniSiteSlug()}.png`);
+        } catch (e) {
+            setMiniSiteMsg({ type: 'error', text: 'Could not generate QR card. Try again.' });
+        }
+    };
+
+    const getMiniSiteProgress = () => {
+        if (!miniSiteForm) return { pct: 0, missing: [] };
+        const checks = [
+            { ok: !!(miniSiteForm.logoUrl || '').trim(), label: 'Logo' },
+            { ok: !!(miniSiteForm.coverImage || '').trim(), label: 'Cover' },
+            { ok: !!(miniSiteForm.tagline || '').trim() || !!(miniSiteForm.bio || '').trim(), label: 'About/Tagline' },
+            { ok: (miniSiteForm.services || []).some(s => (s.title || '').trim() || (s.price || '').trim()), label: 'Services' },
+            { ok: (miniSiteForm.portfolioImages || []).length >= 3, label: '3+ Portfolio Photos' },
+            { ok: !!(miniSiteForm.whatsappNumber || '').trim() || !!(miniSiteForm.city || '').trim() || Object.values(miniSiteForm.socialLinks || {}).some(v => (v || '').trim()), label: 'Contact/Social Links' }
+        ];
+        const done = checks.filter(c => c.ok).length;
+        return { pct: Math.round((done / checks.length) * 100), missing: checks.filter(c => !c.ok).map(c => c.label) };
     };
 
     const fetchMyProfile = async () => {
@@ -2241,109 +2379,232 @@ const StudioDashboard = ({ user, onLogout }) => {
             )}
             
             {/* MINI-WEBSITE MANAGER MODAL */}
-            {showMiniSiteModal && miniSiteForm && (
-                <div onClick={() => { if (!miniSiteSaving && !miniSiteUploading) setShowMiniSiteModal(false); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.55)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
-                    <div onClick={(e) => e.stopPropagation()} style={{ background: '#ffffff', borderRadius: '20px', width: '96%', maxWidth: '720px', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.35)', border: '1px solid #e5e7eb' }}>
-                        <style>{`.mini-site-btn { transition: all 0.25s ease; } .mini-site-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(245,158,11,0.35); } .mini-site-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: none; } .ms-input { width: 100%; padding: 10px 12px; background: #f9fafb; border: 1px solid #d1d5db; border-radius: 10px; color: #111827; font-size: 13px; box-sizing: border-box; outline: none; } .ms-input:focus { border-color: #F59E0B; box-shadow: 0 0 0 3px rgba(245,158,11,0.18); }`}</style>
-                        <div style={{ padding: '18px 22px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            {showMiniSiteModal && miniSiteForm && (() => {
+                const prog = getMiniSiteProgress();
+                const msTabs = [
+                    ['brand', '🎨 Brand & Contact'],
+                    ['services', '💼 Services & Portfolio'],
+                    ['updates', '📝 Updates & Leads'],
+                    ['social', '🔗 Social & Visibility']
+                ];
+                const darkCard = { border: '1px solid rgba(212,175,55,0.22)', borderRadius: '14px', padding: '16px', background: 'rgba(255,255,255,0.03)' };
+                const darkLabel = { fontSize: '11px', color: '#c9b166', fontWeight: 'bold', letterSpacing: '0.5px', display: 'block', marginBottom: '6px' };
+                const darkInput = { width: '100%', padding: '10px 12px', background: '#14141c', border: '1px solid rgba(212,175,55,0.25)', borderRadius: '10px', color: '#eee', fontSize: '13px', boxSizing: 'border-box', outline: 'none' };
+                const goldBtn = { padding: '8px 14px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' };
+                const ghostBtn = { padding: '8px 14px', background: 'transparent', color: '#e8c96a', border: '1px solid rgba(212,175,55,0.35)', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' };
+                const delBtn = { padding: '8px 12px', background: 'rgba(231,76,60,0.12)', color: '#ff8a80', border: '1px solid rgba(231,76,60,0.35)', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' };
+                return (
+                <div onClick={() => { if (!miniSiteSaving && !miniSiteUploading) setShowMiniSiteModal(false); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(6px)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+                    <div onClick={(e) => e.stopPropagation()} style={{ background: '#0d0d10', borderRadius: '20px', width: '96%', maxWidth: '760px', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 70px rgba(0,0,0,0.7), 0 0 0 1px rgba(212,175,55,0.15)', border: '1px solid rgba(212,175,55,0.3)' }}>
+                        {/* Hidden QR source for PNG card export */}
+                        <div ref={qrCardRef} style={{ position: 'absolute', left: '-9999px', top: 0 }}>
+                            <QRCodeSVG value={getMiniSiteUrl()} size={220} level="M" fgColor="#0d0d10" bgColor="#ffffff" includeMargin={false} />
+                        </div>
+                        <style>{`.mini-site-btn { transition: all 0.25s ease; } .mini-site-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(212,175,55,0.3); } .mini-site-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: none; }`}</style>
+
+                        {/* HEADER */}
+                        <div style={{ padding: '18px 22px 12px', borderBottom: '1px solid rgba(212,175,55,0.18)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
                             <div>
-                                <h3 style={{ margin: 0, color: '#111827', fontSize: '18px' }}>🌐 Manage Mini-Website</h3>
-                                <p style={{ margin: '4px 0 0', color: '#6b7280', fontSize: '12px' }}>Customize what clients see on your public studio page</p>
+                                <h3 style={{ margin: 0, color: '#fff', fontSize: '18px' }}>🌐 Manage Mini-Website</h3>
+                                <p style={{ margin: '4px 0 0', color: '#9a8a4a', fontSize: '11px' }}>Your public studio page — Black & Gold VIP</p>
                             </div>
-                            <button onClick={() => setShowMiniSiteModal(false)} disabled={miniSiteSaving || !!miniSiteUploading} style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', color: '#6b7280' }}>✕</button>
+                            <button onClick={() => setShowMiniSiteModal(false)} disabled={miniSiteSaving || !!miniSiteUploading} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(212,175,55,0.3)', fontSize: '18px', cursor: 'pointer', color: '#d4af37', width: '34px', height: '34px', borderRadius: '50%', lineHeight: 1 }}>✕</button>
                         </div>
 
-                        <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                            <div style={{ border: '1px solid #e5e7eb', borderRadius: '14px', padding: '16px' }}>
-                                <h4 style={{ margin: '0 0 12px', color: '#111827', fontSize: '14px' }}>🎨 Branding & About</h4>
-                                <label style={{ fontSize: '12px', color: '#4b5563', fontWeight: 'bold' }}>Cover Image</label>
-                                <div style={{ height: '120px', borderRadius: '12px', margin: '6px 0 8px', background: miniSiteForm.coverImage ? `url(${miniSiteForm.coverImage}) center/cover` : 'linear-gradient(135deg, #14141c, #3a2a0a)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFD700', fontSize: '12px', fontWeight: 'bold' }}>
-                                    {!miniSiteForm.coverImage && 'No cover yet — dark gold gradient will be used'}
-                                </div>
-                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                                    <label className="mini-site-btn" style={{ padding: '8px 14px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>
-                                        {miniSiteUploading === 'cover' ? 'Uploading...' : '📤 Upload Cover'}
-                                        <input type="file" accept="image/*" style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSiteCoverUpload(e.target.files[0]); e.target.value = ''; }} />
-                                    </label>
-                                    {miniSiteForm.coverImage && <button className="mini-site-btn" onClick={() => updateMiniSite({ coverImage: '' })} style={{ padding: '8px 14px', background: '#fff', color: '#b91c1c', border: '1px solid #fca5a5', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>Remove</button>}
-                                    <input className="ms-input" style={{ flex: 1, minWidth: '180px' }} placeholder="...or paste image URL" value={miniSiteForm.coverImage} onChange={(e) => updateMiniSite({ coverImage: e.target.value })} />
-                                </div>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                                    <input className="ms-input" maxLength={160} placeholder="Tagline (e.g. Cinematic Wedding Stories)" value={miniSiteForm.tagline} onChange={(e) => updateMiniSite({ tagline: e.target.value })} />
-                                    <input className="ms-input" placeholder="City / Address" value={miniSiteForm.city} onChange={(e) => updateMiniSite({ city: e.target.value })} />
-                                    <input className="ms-input" placeholder="Google Maps link" value={miniSiteForm.mapsUrl} onChange={(e) => updateMiniSite({ mapsUrl: e.target.value })} />
-                                    <input className="ms-input" placeholder="WhatsApp number (e.g. 9876543210)" value={miniSiteForm.whatsappNumber} onChange={(e) => updateMiniSite({ whatsappNumber: e.target.value.replace(/[^\d+]/g, '') })} />
-                                </div>
-                                <textarea className="ms-input" rows={3} maxLength={1500} placeholder="Short bio about your studio..." value={miniSiteForm.bio} onChange={(e) => updateMiniSite({ bio: e.target.value })} style={{ marginTop: '10px', resize: 'vertical' }} />
+                        {/* PROGRESS + QUICK ACTIONS */}
+                        <div style={{ padding: '12px 22px', borderBottom: '1px solid rgba(212,175,55,0.12)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                                <span style={{ fontSize: '11px', color: '#c9b166', fontWeight: 'bold' }}>{prog.pct}% Complete</span>
+                                <span style={{ fontSize: '10px', color: '#7a6f45' }}>{prog.missing.length ? `Add: ${prog.missing.slice(0, 3).join(', ')}${prog.missing.length > 3 ? '…' : ''}` : 'Looking premium!'}</span>
                             </div>
+                            <div style={{ height: '6px', borderRadius: '3px', background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                                <div style={{ height: '100%', width: `${prog.pct}%`, borderRadius: '3px', background: 'linear-gradient(90deg, #b8912f, #d4af37, #f1d77a)', transition: 'width 0.4s ease' }} />
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
+                                <button className="mini-site-btn" onClick={() => { window.location.hash = `#/studio/${getMiniSiteSlug()}`; }} style={{ ...ghostBtn, flex: 1, minWidth: '110px' }}>👁️ Live Preview</button>
+                                <button className="mini-site-btn" onClick={copyMiniSiteLink} style={{ ...ghostBtn, flex: 1, minWidth: '110px' }}>{miniSiteLinkCopied ? '✅ Copied!' : '🔗 Copy Link'}</button>
+                                <button className="mini-site-btn" onClick={downloadQrCard} style={{ ...goldBtn, flex: 1, minWidth: '110px' }}>📲 QR Card</button>
+                            </div>
+                        </div>
 
-                            <div style={{ border: '1px solid #e5e7eb', borderRadius: '14px', padding: '16px' }}>
-                                <h4 style={{ margin: '0 0 12px', color: '#111827', fontSize: '14px' }}>👁️ Visibility</h4>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
-                                    {[['showBio', 'About / Bio'], ['showActivity', 'Recent Activity'], ['showPortfolio', 'Portfolio Gallery'], ['showServices', 'Services & Pricing'], ['showContactButtons', 'Contact Buttons'], ['showSocialLinks', 'Social Links']].map(([key, label]) => {
-                                        const on = miniSiteForm.visibility[key];
-                                        return (
-                                            <div key={key} onClick={() => updateMiniSite({ visibility: { ...miniSiteForm.visibility, [key]: !on } })} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '10px', cursor: 'pointer' }}>
-                                                <span style={{ fontSize: '13px', color: '#111827', fontWeight: 600 }}>{label}</span>
-                                                <span style={{ width: '40px', height: '22px', borderRadius: '11px', background: on ? '#F59E0B' : '#d1d5db', position: 'relative', transition: 'background 0.2s ease', flexShrink: 0 }}>
-                                                    <span style={{ position: 'absolute', top: '3px', left: on ? '21px' : '3px', width: '16px', height: '16px', borderRadius: '50%', background: '#fff', transition: 'left 0.2s ease', boxShadow: '0 1px 3px rgba(0,0,0,0.3)' }} />
-                                                </span>
+                        {/* TABS */}
+                        <div style={{ display: 'flex', gap: '6px', padding: '10px 22px 0', overflowX: 'auto', borderBottom: '1px solid rgba(212,175,55,0.18)' }}>
+                            {msTabs.map(([key, label]) => (
+                                <button key={key} onClick={() => { setMiniSiteTab(key); if (key === 'updates') fetchMiniSiteLeads(); }} style={{ padding: '9px 14px', background: 'transparent', border: 'none', borderBottom: `2px solid ${miniSiteTab === key ? '#d4af37' : 'transparent'}`, color: miniSiteTab === key ? '#ffd700' : '#8a7f52', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}>{label}</button>
+                            ))}
+                        </div>
+
+                        {/* TAB CONTENT */}
+                        <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '14px' }}>
+
+                            {miniSiteTab === 'brand' && (
+                                <>
+                                    <div style={darkCard}>
+                                        <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>🎨 Branding</h4>
+                                        <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap' }}>
+                                            <div style={{ width: '76px', height: '76px', borderRadius: '50%', border: '2px solid rgba(212,175,55,0.5)', background: '#14141c', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                {miniSiteForm.logoUrl ? <img src={miniSiteForm.logoUrl} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: '26px' }}>🖼️</span>}
                                             </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            <div style={{ border: '1px solid #e5e7eb', borderRadius: '14px', padding: '16px' }}>
-                                <h4 style={{ margin: '0 0 12px', color: '#111827', fontSize: '14px' }}>🔗 Social & Portfolio Links</h4>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                                    {[['instagram', 'Instagram URL'], ['youtube', 'YouTube URL'], ['website', 'Website URL'], ['externalPortfolio', 'External Portfolio (Drive / Behance)']].map(([key, ph]) => (
-                                        <input key={key} className="ms-input" placeholder={ph} value={miniSiteForm.socialLinks[key]} onChange={(e) => updateMiniSite({ socialLinks: { ...miniSiteForm.socialLinks, [key]: e.target.value } })} />
-                                    ))}
-                                </div>
-                            </div>
-
-                            <div style={{ border: '1px solid #e5e7eb', borderRadius: '14px', padding: '16px' }}>
-                                <h4 style={{ margin: '0 0 12px', color: '#111827', fontSize: '14px' }}>💼 Services & Portfolio Gallery</h4>
-                                {miniSiteForm.services.map((svc, i) => (
-                                    <div key={i} style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
-                                        <input className="ms-input" style={{ flex: 2 }} placeholder="Service (e.g. Wedding Photography)" value={svc.title} onChange={(e) => updateMiniSite({ services: miniSiteForm.services.map((s, j) => j === i ? { ...s, title: e.target.value } : s) })} />
-                                        <input className="ms-input" style={{ flex: 1 }} placeholder="₹25,000 onwards" value={svc.price} onChange={(e) => updateMiniSite({ services: miniSiteForm.services.map((s, j) => j === i ? { ...s, price: e.target.value } : s) })} />
-                                        <button onClick={() => updateMiniSite({ services: miniSiteForm.services.filter((_, j) => j !== i) })} style={{ background: '#fff', color: '#b91c1c', border: '1px solid #fca5a5', borderRadius: '10px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold' }}>✕</button>
+                                            <div style={{ flex: 1, minWidth: '200px' }}>
+                                                <span style={darkLabel}>Studio Logo (circle avatar on your page)</span>
+                                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                                    <label className="mini-site-btn" style={{ ...goldBtn, cursor: 'pointer' }}>
+                                                        {miniSiteUploading === 'logo' ? 'Uploading...' : '📤 Upload Logo'}
+                                                        <input type="file" accept="image/*" style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSiteLogoUpload(e.target.files[0]); e.target.value = ''; }} />
+                                                    </label>
+                                                    {miniSiteForm.logoUrl && <button className="mini-site-btn" onClick={() => updateMiniSite({ logoUrl: '' })} style={delBtn}>Remove</button>}
+                                                    <input style={{ ...darkInput, flex: 1, minWidth: '160px' }} placeholder="...or paste logo URL" value={miniSiteForm.logoUrl} onChange={(e) => updateMiniSite({ logoUrl: e.target.value })} />
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <span style={darkLabel}>Cover Banner</span>
+                                        <div style={{ height: '110px', borderRadius: '12px', margin: '6px 0 8px', background: miniSiteForm.coverImage ? `url(${miniSiteForm.coverImage}) center/cover` : 'linear-gradient(135deg, #14141c, #3a2a0a)', border: '1px solid rgba(212,175,55,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#d4af37', fontSize: '12px', fontWeight: 'bold' }}>
+                                            {!miniSiteForm.coverImage && 'No cover yet — dark gold gradient will be used'}
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                                            <label className="mini-site-btn" style={{ ...ghostBtn, cursor: 'pointer' }}>
+                                                {miniSiteUploading === 'cover' ? 'Uploading...' : '📤 Upload Cover'}
+                                                <input type="file" accept="image/*" style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSiteCoverUpload(e.target.files[0]); e.target.value = ''; }} />
+                                            </label>
+                                            {miniSiteForm.coverImage && <button className="mini-site-btn" onClick={() => updateMiniSite({ coverImage: '' })} style={delBtn}>Remove</button>}
+                                            <input style={{ ...darkInput, flex: 1, minWidth: '180px' }} placeholder="...or paste cover URL" value={miniSiteForm.coverImage} onChange={(e) => updateMiniSite({ coverImage: e.target.value })} />
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                                            <input style={darkInput} maxLength={160} placeholder="Tagline (e.g. Cinematic Wedding Stories)" value={miniSiteForm.tagline} onChange={(e) => updateMiniSite({ tagline: e.target.value })} />
+                                            <input style={darkInput} placeholder="City / Address" value={miniSiteForm.city} onChange={(e) => updateMiniSite({ city: e.target.value })} />
+                                        </div>
+                                        <textarea style={{ ...darkInput, marginTop: '10px', resize: 'vertical' }} rows={3} maxLength={1500} placeholder="Short bio about your studio..." value={miniSiteForm.bio} onChange={(e) => updateMiniSite({ bio: e.target.value })} />
                                     </div>
-                                ))}
-                                <button className="mini-site-btn" onClick={() => updateMiniSite({ services: [...miniSiteForm.services, { title: '', price: '' }] })} disabled={miniSiteForm.services.length >= 30} style={{ padding: '8px 14px', background: '#fff', color: '#B45309', border: '1px dashed #F59E0B', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>+ Add Service</button>
+                                    <div style={darkCard}>
+                                        <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>📞 Contact</h4>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                                            <input style={darkInput} placeholder="WhatsApp number (e.g. 9876543210)" value={miniSiteForm.whatsappNumber} onChange={(e) => updateMiniSite({ whatsappNumber: e.target.value.replace(/[^\d+]/g, '') })} />
+                                            <input style={darkInput} placeholder="Google Maps link" value={miniSiteForm.mapsUrl} onChange={(e) => updateMiniSite({ mapsUrl: e.target.value })} />
+                                        </div>
+                                    </div>
+                                </>
+                            )}
 
-                                <h4 style={{ margin: '18px 0 10px', color: '#111827', fontSize: '14px' }}>📸 Featured Portfolio ({miniSiteForm.portfolioImages.length}/12)</h4>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(90px, 1fr))', gap: '8px' }}>
-                                    {miniSiteForm.portfolioImages.map((url, i) => (
-                                        <div key={url + i} style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', overflow: 'hidden', background: '#f3f4f6' }}>
-                                            <img src={url} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                                            <button onClick={() => updateMiniSite({ portfolioImages: miniSiteForm.portfolioImages.filter((_, j) => j !== i) })} style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '50%', border: 'none', background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: '11px', cursor: 'pointer' }}>✕</button>
+                            {miniSiteTab === 'services' && (
+                                <div style={darkCard}>
+                                    <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>💼 Services & Portfolio Gallery</h4>
+                                    {miniSiteForm.services.map((svc, i) => (
+                                        <div key={i} style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                                            <input style={{ ...darkInput, flex: 2 }} placeholder="Service (e.g. Wedding Photography)" value={svc.title} onChange={(e) => updateMiniSite({ services: miniSiteForm.services.map((s, j) => j === i ? { ...s, title: e.target.value } : s) })} />
+                                            <input style={{ ...darkInput, flex: 1 }} placeholder="₹25,000 onwards" value={svc.price} onChange={(e) => updateMiniSite({ services: miniSiteForm.services.map((s, j) => j === i ? { ...s, price: e.target.value } : s) })} />
+                                            <button onClick={() => updateMiniSite({ services: miniSiteForm.services.filter((_, j) => j !== i) })} style={delBtn}>✕</button>
                                         </div>
                                     ))}
-                                    {miniSiteForm.portfolioImages.length < 12 && (
-                                        <label style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', border: '1px dashed #F59E0B', cursor: miniSiteUploading ? 'wait' : 'pointer', background: '#fffbeb' }}>
-                                            <span style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#B45309', fontSize: '11px', fontWeight: 'bold', textAlign: 'center' }}>{miniSiteUploading === 'portfolio' ? 'Uploading...' : '+ Add Photos'}</span>
-                                            <input type="file" accept="image/*" multiple style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSitePortfolioUpload(e.target.files); e.target.value = ''; }} />
-                                        </label>
-                                    )}
+                                    <button className="mini-site-btn" onClick={() => updateMiniSite({ services: [...miniSiteForm.services, { title: '', price: '' }] })} disabled={miniSiteForm.services.length >= 30} style={{ ...ghostBtn, borderStyle: 'dashed' }}>+ Add Service</button>
+
+                                    <h4 style={{ margin: '18px 0 10px', color: '#ffd700', fontSize: '14px' }}>📸 Featured Portfolio ({miniSiteForm.portfolioImages.length}/12)</h4>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(90px, 1fr))', gap: '8px' }}>
+                                        {miniSiteForm.portfolioImages.map((url, i) => (
+                                            <div key={url + i} style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', overflow: 'hidden', background: '#14141c', border: '1px solid rgba(212,175,55,0.2)' }}>
+                                                <img src={url} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                <button onClick={() => updateMiniSite({ portfolioImages: miniSiteForm.portfolioImages.filter((_, j) => j !== i) })} style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '50%', border: 'none', background: 'rgba(0,0,0,0.7)', color: '#fff', fontSize: '11px', cursor: 'pointer' }}>✕</button>
+                                            </div>
+                                        ))}
+                                        {miniSiteForm.portfolioImages.length < 12 && (
+                                            <label style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', border: '1px dashed rgba(212,175,55,0.5)', cursor: miniSiteUploading ? 'wait' : 'pointer', background: 'rgba(212,175,55,0.05)' }}>
+                                                <span style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#e8c96a', fontSize: '11px', fontWeight: 'bold', textAlign: 'center' }}>{miniSiteUploading === 'portfolio' ? 'Uploading...' : '+ Add Photos'}</span>
+                                                <input type="file" accept="image/*" multiple style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSitePortfolioUpload(e.target.files); e.target.value = ''; }} />
+                                            </label>
+                                        )}
+                                    </div>
                                 </div>
-                            </div>
+                            )}
+
+                            {miniSiteTab === 'updates' && (
+                                <>
+                                    <div style={darkCard}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                                            <h4 style={{ margin: 0, color: '#ffd700', fontSize: '14px' }}>📝 Recent Activity / Offers</h4>
+                                            <button onClick={addMiniSitePost} disabled={(miniSiteForm.posts || []).length >= 30} style={{ ...ghostBtn, padding: '6px 12px', fontSize: '11px' }}>+ Add Update</button>
+                                        </div>
+                                        <p style={{ margin: '0 0 10px', color: '#7a6f45', fontSize: '11px' }}>Short updates shown on your mini-website (e.g. "2026–27 Wedding Bookings Open!")</p>
+                                        {(miniSiteForm.posts || []).length === 0 && <p style={{ color: '#666', fontSize: '12px', margin: '0 0 8px' }}>No updates yet — add your first announcement.</p>}
+                                        {(miniSiteForm.posts || []).map((p) => (
+                                            <div key={p.id} style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
+                                                <input style={{ ...darkInput, flex: 3 }} maxLength={300} placeholder="Update text..." value={p.text} onChange={(e) => updateMiniSitePost(p.id, { text: e.target.value })} />
+                                                <input style={{ ...darkInput, flex: 1, minWidth: '120px' }} type="date" value={p.date || ''} onChange={(e) => updateMiniSitePost(p.id, { date: e.target.value })} />
+                                                <button onClick={() => removeMiniSitePost(p.id)} style={delBtn}>✕</button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div style={darkCard}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                                            <h4 style={{ margin: 0, color: '#ffd700', fontSize: '14px' }}>📥 Booking Leads ({miniSiteLeads.length})</h4>
+                                            <button onClick={fetchMiniSiteLeads} disabled={miniSiteLeadsLoading} style={{ ...ghostBtn, padding: '6px 12px', fontSize: '11px' }}>{miniSiteLeadsLoading ? 'Loading...' : '🔄 Refresh'}</button>
+                                        </div>
+                                        {miniSiteLeads.length === 0 && <p style={{ color: '#666', fontSize: '12px', margin: 0 }}>{miniSiteLeadsLoading ? 'Loading leads...' : 'No inquiries yet — they appear here when clients use "Book a Shoot".'}</p>}
+                                        {miniSiteLeads.map((lead, i) => {
+                                            const waDigits = (lead.phone || '').replace(/\D/g, '');
+                                            const waText = encodeURIComponent(`Hi ${lead.name || 'there'}! Thanks for your inquiry${lead.eventType ? ` for ${lead.eventType}` : ''}${lead.eventDate ? ` on ${lead.eventDate}` : ''}. Let's discuss your shoot! — ${studioProfile.studioName || user.ownerName || 'Studio'}`);
+                                            return (
+                                                <div key={i} style={{ border: '1px solid rgba(212,175,55,0.18)', borderRadius: '10px', padding: '10px 12px', marginBottom: '8px', background: 'rgba(255,255,255,0.02)' }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                        <span style={{ color: '#fff', fontWeight: 'bold', fontSize: '13px' }}>{lead.name || 'Guest'}</span>
+                                                        <span style={{ color: '#7a6f45', fontSize: '10px' }}>{lead.createdAt ? new Date(lead.createdAt).toLocaleDateString() : ''}</span>
+                                                    </div>
+                                                    <div style={{ color: '#bbb', fontSize: '12px', marginTop: '4px' }}>
+                                                        📞 {lead.phone || '-'}{lead.eventType ? ` • 🎪 ${lead.eventType}` : ''}{lead.eventDate ? ` • 📅 ${lead.eventDate}` : ''}
+                                                    </div>
+                                                    {lead.message && <div style={{ color: '#999', fontSize: '11px', marginTop: '4px', fontStyle: 'italic' }}>"{lead.message}"</div>}
+                                                    {waDigits && (
+                                                        <a href={`https://wa.me/${waDigits}?text=${waText}`} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-block', marginTop: '8px', padding: '6px 12px', background: '#25D366', color: '#fff', borderRadius: '8px', fontSize: '11px', fontWeight: 'bold', textDecoration: 'none' }}>💬 WhatsApp Reply</a>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </>
+                            )}
+
+                            {miniSiteTab === 'social' && (
+                                <>
+                                    <div style={darkCard}>
+                                        <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>🔗 Social & Portfolio Links</h4>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                                            {[['instagram', 'Instagram URL'], ['youtube', 'YouTube URL'], ['website', 'Website URL'], ['externalPortfolio', 'External Portfolio (Drive / Behance)']].map(([key, ph]) => (
+                                                <input key={key} style={darkInput} placeholder={ph} value={miniSiteForm.socialLinks[key]} onChange={(e) => updateMiniSite({ socialLinks: { ...miniSiteForm.socialLinks, [key]: e.target.value } })} />
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div style={darkCard}>
+                                        <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>👁️ Section Visibility</h4>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                                            {[['showBio', 'About / Bio'], ['showActivity', 'Recent Activity'], ['showPortfolio', 'Portfolio Gallery'], ['showServices', 'Services & Pricing'], ['showContactButtons', 'Contact Buttons'], ['showSocialLinks', 'Social Links']].map(([key, label]) => {
+                                                const on = miniSiteForm.visibility[key];
+                                                return (
+                                                    <div key={key} onClick={() => updateMiniSite({ visibility: { ...miniSiteForm.visibility, [key]: !on } })} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(212,175,55,0.18)', borderRadius: '10px', cursor: 'pointer' }}>
+                                                        <span style={{ fontSize: '12px', color: '#eee', fontWeight: 600 }}>{label}</span>
+                                                        <span style={{ width: '40px', height: '22px', borderRadius: '11px', background: on ? '#d4af37' : '#2a2a33', position: 'relative', transition: 'background 0.2s ease', flexShrink: 0 }}>
+                                                            <span style={{ position: 'absolute', top: '3px', left: on ? '21px' : '3px', width: '16px', height: '16px', borderRadius: '50%', background: '#0d0d10', transition: 'left 0.2s ease' }} />
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                </>
+                            )}
                         </div>
 
-                        <div style={{ padding: '14px 22px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {/* FOOTER */}
+                        <div style={{ padding: '14px 22px', borderTop: '1px solid rgba(212,175,55,0.18)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                             {miniSiteMsg && (
-                                <div style={{ fontSize: '12px', fontWeight: 'bold', padding: '8px 12px', borderRadius: '10px', background: miniSiteMsg.type === 'success' ? 'rgba(21,128,61,0.1)' : 'rgba(185,28,28,0.08)', color: miniSiteMsg.type === 'success' ? '#15803d' : '#b91c1c' }}>{miniSiteMsg.text}</div>
+                                <div style={{ fontSize: '12px', fontWeight: 'bold', padding: '8px 12px', borderRadius: '10px', background: miniSiteMsg.type === 'success' ? 'rgba(46,204,113,0.12)' : 'rgba(231,76,60,0.12)', color: miniSiteMsg.type === 'success' ? '#7be3a8' : '#ff8a80', border: `1px solid ${miniSiteMsg.type === 'success' ? 'rgba(46,204,113,0.35)' : 'rgba(231,76,60,0.35)'}` }}>{miniSiteMsg.text}</div>
                             )}
                             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                                <button className="mini-site-btn" onClick={() => window.open(`${window.location.origin}${window.location.pathname}#/studio/${getMiniSiteSlug()}`, '_blank', 'noopener,noreferrer')} style={{ flex: 1, minWidth: '150px', padding: '12px', background: '#fff', color: '#111827', border: '1px solid #d1d5db', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>Preview Live Site ↗</button>
-                                <button className="mini-site-btn" onClick={saveMiniSite} disabled={miniSiteSaving || !!miniSiteUploading} style={{ flex: 1, minWidth: '150px', padding: '12px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>{miniSiteSaving ? 'Saving...' : '💾 Save Changes'}</button>
+                                <button className="mini-site-btn" onClick={() => window.location.hash = `#/studio/${getMiniSiteSlug()}`} style={{ ...ghostBtn, flex: 1, minWidth: '140px' }}>👁️ Preview Live Site</button>
+                                <button className="mini-site-btn" onClick={saveMiniSite} disabled={miniSiteSaving || !!miniSiteUploading} style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>{miniSiteSaving ? 'Saving...' : '💾 Save Changes'}</button>
                             </div>
                         </div>
                     </div>
                 </div>
-            )}
+                );
+            })()}
             <aside className="admin-sidebar">
                 {/* 🚀 SNEVIO LOGO + STUDIO PANEL INDICATOR */}
                 <div className="sidebar-header" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '25px 0', borderBottom: '1px solid rgba(255,255,255,0.05)', marginBottom: '15px' }}>
@@ -3901,7 +4162,8 @@ const StudioDashboard = ({ user, onLogout }) => {
                                     </button>
                                 </>
                             )}
-                        </div>                                            </>
+                        </div>
+                                            </>
                                         )}
                                     
                     </div>

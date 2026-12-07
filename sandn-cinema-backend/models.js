@@ -110,6 +110,7 @@ const studioSchema = new mongoose.Schema({
         tagline: { type: String, default: '' },
         bio: { type: String, default: '' },
         coverImage: { type: String, default: '' },
+        logoUrl: { type: String, default: '' },
         city: { type: String, default: '' },
         mapsUrl: { type: String, default: '' },
         whatsappNumber: { type: String, default: '' },
@@ -121,6 +122,13 @@ const studioSchema = new mongoose.Schema({
         },
         services: [{ title: String, price: String }],
         portfolioImages: { type: [String], default: [] },
+        // 📝 Mini-Website "Recent Activity" posts/offers (shown when showActivity is on)
+        posts: [{
+            id: { type: String, default: '' },
+            text: { type: String, default: '' },
+            date: { type: String, default: '' },
+            createdAt: { type: Date, default: Date.now }
+        }],
         visibility: {
             showBio: { type: Boolean, default: true },
             showActivity: { type: Boolean, default: true },
@@ -133,7 +141,17 @@ const studioSchema = new mongoose.Schema({
 
     otp: String,
     otpExpires: Date,
-    joinedDate: { type: Date, default: Date.now }
+    joinedDate: { type: Date, default: Date.now },
+
+    // 📥 Booking leads from the public Mini-Website "Book a Shoot" inquiry form
+    leads: [{
+        name: { type: String, default: '' },
+        phone: { type: String, default: '' },
+        eventDate: { type: String, default: '' },
+        eventType: { type: String, default: '' },
+        message: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now }
+    }]
 });
 // --- 3. ADMIN SCHEMA ---
 const adminSchema = new mongoose.Schema({
