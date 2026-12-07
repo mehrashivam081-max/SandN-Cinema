@@ -90,7 +90,17 @@ const StudioDashboard = ({ user, onLogout }) => {
     const [miniSiteLeads, setMiniSiteLeads] = useState([]);
     const [miniSiteLeadsLoading, setMiniSiteLeadsLoading] = useState(false);
     const [miniSiteLinkCopied, setMiniSiteLinkCopied] = useState(false);
+    const [uploadJob, setUploadJob] = useState(null); // {kind, phase, progress/pct, files[], current, total, startTime}
+    const [uploadTick, setUploadTick] = useState(0);
+    const [localPreviews, setLocalPreviews] = useState({ logo: '', cover: '', portfolio: [] });
     const qrCardRef = useRef(null);
+
+    // Tick every 500ms while an upload job is active (drives the "(3s)" elapsed label)
+    useEffect(() => {
+        if (!uploadJob) return undefined;
+        const t = setInterval(() => setUploadTick(x => x + 1), 500);
+        return () => clearInterval(t);
+    }, [!!uploadJob]);
     
     // 🔥 NEW: AUDIO vs VIDEO TOGGLE & 500MB CHECKER
     const [uploadMode, setUploadMode] = useState('AUDIO'); // Default 'AUDIO' rakhna safe hai
@@ -454,55 +464,104 @@ const StudioDashboard = ({ user, onLogout }) => {
 
     const updateMiniSite = (patch) => setMiniSiteForm(prev => ({ ...prev, ...patch }));
 
-    const uploadMiniSiteImage = async (file) => {
+    // ⚡ Client-side compression: resize to max 1600px, JPEG q0.82 (PNG kept as PNG for logo transparency)
+    const compressImageFile = (file) => new Promise((resolve) => {
+        const img = new Image();
+        const objUrl = URL.createObjectURL(file);
+        img.onload = () => {
+            URL.revokeObjectURL(objUrl);
+            try {
+                const max = 1600;
+                const scale = Math.min(1, max / Math.max(img.width, img.height));
+                if (scale === 1 && file.size < 400 * 1024) return resolve(file);
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w; canvas.height = h;
+                canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                const isPng = file.type === 'image/png';
+                const outType = isPng ? 'image/png' : 'image/jpeg';
+                canvas.toBlob((blob) => {
+                    if (!blob) return resolve(file);
+                    const ext = isPng ? '.png' : '.jpg';
+                    const name = (file.name || 'image').replace(/\.\w+$/, '') + ext;
+                    resolve(new File([blob], name, { type: outType }));
+                }, outType, 0.82);
+            } catch (e) { resolve(file); }
+        };
+        img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(file); };
+        img.src = objUrl;
+    });
+
+    const uploadMiniSiteImage = async (file, onProgress) => {
+        const compressed = await compressImageFile(file);
         const authHeaders = { 'Authorization': `Bearer ${getValidToken()}` };
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', compressed);
         // Plan-based cloud routing happens server-side in /api/studio/upload-profile-media
         const uploadUrl = `${import.meta.env.DEV ? '' : (API_BASE || '').replace(/\/api\/auth\/?$/, '')}/api/studio/upload-profile-media`;
-        const res = await axios.post(uploadUrl, fd, { headers: authHeaders });
+        const res = await axios.post(uploadUrl, fd, {
+            headers: authHeaders,
+            onUploadProgress: (e) => { if (onProgress) onProgress(e.total ? Math.min(99, Math.round((e.loaded / e.total) * 100)) : 0); }
+        });
         if (!res.data || !res.data.success || !res.data.url) throw new Error((res.data && res.data.message) || 'Upload failed');
         return res.data.url;
     };
 
     const handleMiniSiteCoverUpload = async (file) => {
         if (!file || !file.type.startsWith('image/')) return;
+        setLocalPreviews(p => ({ ...p, cover: URL.createObjectURL(file) }));
+        setUploadJob({ kind: 'cover', phase: 'compress', progress: 0, startTime: Date.now() });
         setMiniSiteUploading('cover'); setMiniSiteMsg(null);
         try {
-            const url = await uploadMiniSiteImage(file);
+            const url = await uploadMiniSiteImage(file, (pct) => setUploadJob(j => j && j.kind === 'cover' ? { ...j, phase: 'upload', progress: pct } : j));
             updateMiniSite({ coverImage: url });
         } catch (e) {
             setMiniSiteMsg({ type: 'error', text: `Cover upload failed: ${e.message}` });
-        } finally { setMiniSiteUploading(''); }
+        } finally {
+            setUploadJob(null); setMiniSiteUploading('');
+            setLocalPreviews(p => ({ ...p, cover: '' }));
+        }
     };
 
     const handleMiniSitePortfolioUpload = async (fileList) => {
         const remaining = 12 - ((miniSiteForm && miniSiteForm.portfolioImages) ? miniSiteForm.portfolioImages.length : 0);
         const images = Array.from(fileList || []).filter(f => f.type && f.type.startsWith('image/')).slice(0, Math.max(0, remaining));
         if (images.length === 0) return;
+        const previews = images.map(f => URL.createObjectURL(f));
+        setLocalPreviews(p => ({ ...p, portfolio: previews }));
+        setUploadJob({ kind: 'portfolio', phase: 'compress', progress: 0, files: images.map((f, i) => ({ preview: previews[i], pct: 0, status: 'wait' })), current: 0, total: images.length, startTime: Date.now() });
         setMiniSiteUploading('portfolio'); setMiniSiteMsg(null);
         const urls = [];
         let failed = 0;
-        for (const f of images) {
-            try { urls.push(await uploadMiniSiteImage(f)); } catch (e) { failed++; }
+        for (let i = 0; i < images.length; i++) {
+            setUploadJob(j => j && j.kind === 'portfolio' ? { ...j, current: i, files: j.files.map((f, k) => k === i ? { ...f, status: 'compress', pct: 0 } : f) } : j);
+            try {
+                const url = await uploadMiniSiteImage(images[i], (pct) => setUploadJob(j => j && j.kind === 'portfolio' ? { ...j, phase: 'upload', files: j.files.map((f, k) => k === i ? { ...f, status: 'upload', pct } : f) } : j));
+                urls.push(url);
+                setUploadJob(j => j && j.kind === 'portfolio' ? { ...j, phase: 'finalizing', files: j.files.map((f, k) => k === i ? { ...f, status: 'done', pct: 100 } : f) } : j);
+            } catch (e) { failed++; }
         }
         setMiniSiteForm(prev => ({ ...prev, portfolioImages: [...prev.portfolioImages, ...urls].slice(0, 12) }));
         if (failed > 0) setMiniSiteMsg({ type: 'error', text: `${failed} photo(s) failed to upload.` });
-        setMiniSiteUploading('');
+        setUploadJob(null); setMiniSiteUploading('');
+        previews.forEach(u => URL.revokeObjectURL(u));
+        setLocalPreviews(p => ({ ...p, portfolio: [] }));
     };
 
     const saveMiniSite = async () => {
-        if (!miniSiteForm || miniSiteSaving) return;
+        if (!miniSiteForm || miniSiteSaving) return false;
         setMiniSiteSaving(true); setMiniSiteMsg(null);
         try {
-            const payload = { ...miniSiteForm, services: miniSiteForm.services.filter(s => s.title.trim() || s.price.trim()) };
+            const payload = { ...miniSiteForm, services: miniSiteForm.services.filter(s => s.title.trim() || s.price.trim()), posts: (miniSiteForm.posts || []).filter(p => (p.text || '').trim()) };
             const res = await axios.put(`${import.meta.env.DEV ? '' : (API_BASE || '').replace(/\/api\/auth\/?$/, '')}/api/studio/public-profile`, payload, { headers: { 'Authorization': `Bearer ${getValidToken()}` } });
             if (res.data.success) {
                 setStudioProfile(prev => ({ ...prev, publicProfile: res.data.publicProfile }));
                 setMiniSiteMsg({ type: 'success', text: 'Changes saved! Your mini-website is live' });
-            } else {
-                setMiniSiteMsg({ type: 'error', text: res.data.message || 'Failed to save changes' });
+                return true;
             }
+            setMiniSiteMsg({ type: 'error', text: res.data.message || 'Failed to save changes' });
+            return false;
         } catch (e) {
             let msg = 'Error saving changes';
             if (e.response) {
@@ -514,7 +573,21 @@ const StudioDashboard = ({ user, onLogout }) => {
                 msg = e.message;
             }
             setMiniSiteMsg({ type: 'error', text: msg });
+            return false;
         } finally { setMiniSiteSaving(false); }
+    };
+
+    const MINI_SITE_STEPS = ['brand', 'services', 'updates', 'social'];
+    const miniSiteStepIndex = Math.max(0, MINI_SITE_STEPS.indexOf(miniSiteTab));
+
+    const goMiniSiteStep = (dir) => {
+        const next = MINI_SITE_STEPS[miniSiteStepIndex + dir];
+        if (next) { setMiniSiteTab(next); if (next === 'updates') fetchMiniSiteLeads(); }
+    };
+
+    const saveAndNextMiniSite = async () => {
+        const ok = await saveMiniSite();
+        if (ok) goMiniSiteStep(1);
     };
 
     // ---- Mini-Website extras: logo, posts, leads, share actions ----
@@ -522,13 +595,18 @@ const StudioDashboard = ({ user, onLogout }) => {
 
     const handleMiniSiteLogoUpload = async (file) => {
         if (!file || !file.type.startsWith('image/')) return;
+        setLocalPreviews(p => ({ ...p, logo: URL.createObjectURL(file) }));
+        setUploadJob({ kind: 'logo', phase: 'compress', progress: 0, startTime: Date.now() });
         setMiniSiteUploading('logo'); setMiniSiteMsg(null);
         try {
-            const url = await uploadMiniSiteImage(file);
+            const url = await uploadMiniSiteImage(file, (pct) => setUploadJob(j => j && j.kind === 'logo' ? { ...j, phase: 'upload', progress: pct } : j));
             updateMiniSite({ logoUrl: url });
         } catch (e) {
             setMiniSiteMsg({ type: 'error', text: `Logo upload failed: ${e.message}` });
-        } finally { setMiniSiteUploading(''); }
+        } finally {
+            setUploadJob(null); setMiniSiteUploading('');
+            setLocalPreviews(p => ({ ...p, logo: '' }));
+        }
     };
 
     const addMiniSitePost = () => {
@@ -2382,11 +2460,42 @@ const StudioDashboard = ({ user, onLogout }) => {
             {showMiniSiteModal && miniSiteForm && (() => {
                 const prog = getMiniSiteProgress();
                 const msTabs = [
-                    ['brand', '🎨 Brand & Contact'],
-                    ['services', '💼 Services & Portfolio'],
-                    ['updates', '📝 Updates & Leads'],
-                    ['social', '🔗 Social & Visibility']
+                    ['brand', '1. Brand'],
+                    ['services', '2. Portfolio'],
+                    ['updates', '3. Updates'],
+                    ['social', '4. Visibility']
                 ];
+                const stepIdx = Math.max(0, MINI_SITE_STEPS.indexOf(miniSiteTab));
+                const uploadStatusText = () => {
+                    if (!uploadJob) return '';
+                    const s = `${Math.max(0, Math.floor((Date.now() - uploadJob.startTime) / 1000))}s`;
+                    if (uploadJob.phase === 'compress') return `Processing image... (${s})`;
+                    if (uploadJob.phase === 'finalizing') return 'Finalizing...';
+                    if (uploadJob.kind === 'portfolio') {
+                        const cur = uploadJob.files && uploadJob.files[uploadJob.current];
+                        return `Uploading ${uploadJob.current + 1}/${uploadJob.total} • ${cur ? cur.pct : 0}% (${s})`;
+                    }
+                    return `Uploading • ${uploadJob.progress}% (${s})`;
+                };
+                const uploadPct = () => {
+                    if (!uploadJob) return 0;
+                    if (uploadJob.phase === 'compress') return 8;
+                    if (uploadJob.phase === 'finalizing') return 100;
+                    if (uploadJob.kind === 'portfolio') {
+                        const cur = uploadJob.files && uploadJob.files[uploadJob.current];
+                        return Math.round(((uploadJob.current + (cur ? cur.pct / 100 : 0)) / uploadJob.total) * 100);
+                    }
+                    return uploadJob.progress || 0;
+                };
+                const renderUploadOverlay = (pctOverride) => (
+                    <div style={{ position: 'absolute', inset: 0, background: 'rgba(8,8,12,0.78)', backdropFilter: 'blur(4px)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: 'inherit', zIndex: 5 }}>
+                        <div style={{ width: '26px', height: '26px', border: '3px solid rgba(212,175,55,0.25)', borderTopColor: '#d4af37', borderRadius: '50%', animation: 'msSpin 0.8s linear infinite' }} />
+                        <div style={{ width: '72%', height: '5px', borderRadius: '3px', background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                            <div style={{ height: '100%', width: `${pctOverride !== undefined ? pctOverride : uploadPct()}%`, background: 'linear-gradient(90deg, #b8912f, #ffd700)', borderRadius: '3px', transition: 'width 0.2s ease' }} />
+                        </div>
+                        <span style={{ color: '#e8c96a', fontSize: '10px', fontWeight: 'bold' }}>{uploadStatusText()}</span>
+                    </div>
+                );
                 const darkCard = { border: '1px solid rgba(212,175,55,0.22)', borderRadius: '14px', padding: '16px', background: 'rgba(255,255,255,0.03)' };
                 const darkLabel = { fontSize: '11px', color: '#c9b166', fontWeight: 'bold', letterSpacing: '0.5px', display: 'block', marginBottom: '6px' };
                 const darkInput = { width: '100%', padding: '10px 12px', background: '#14141c', border: '1px solid rgba(212,175,55,0.25)', borderRadius: '10px', color: '#eee', fontSize: '13px', boxSizing: 'border-box', outline: 'none' };
@@ -2400,74 +2509,82 @@ const StudioDashboard = ({ user, onLogout }) => {
                         <div ref={qrCardRef} style={{ position: 'absolute', left: '-9999px', top: 0 }}>
                             <QRCodeSVG value={getMiniSiteUrl()} size={220} level="M" fgColor="#0d0d10" bgColor="#ffffff" includeMargin={false} />
                         </div>
-                        <style>{`.mini-site-btn { transition: all 0.25s ease; } .mini-site-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(212,175,55,0.3); } .mini-site-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: none; }`}</style>
+                        <style>{`.mini-site-btn { transition: all 0.25s ease; } .mini-site-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(212,175,55,0.3); } .mini-site-btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: none; } @keyframes msSpin { to { transform: rotate(360deg); } }`}</style>
 
-                        {/* HEADER */}
-                        <div style={{ padding: '18px 22px 12px', borderBottom: '1px solid rgba(212,175,55,0.18)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
-                            <div>
-                                <h3 style={{ margin: 0, color: '#fff', fontSize: '18px' }}>🌐 Manage Mini-Website</h3>
-                                <p style={{ margin: '4px 0 0', color: '#9a8a4a', fontSize: '11px' }}>Your public studio page — Black & Gold VIP</p>
+                        {/* HEADER (compact, never shrinks) */}
+                        <div style={{ padding: '14px 20px 10px', borderBottom: '1px solid rgba(212,175,55,0.18)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                <h3 style={{ margin: 0, color: '#fff', fontSize: '17px', whiteSpace: 'nowrap' }}>🌐 Mini-Website</h3>
+                                <span style={{ background: prog.pct === 100 ? 'rgba(46,204,113,0.15)' : 'rgba(212,175,55,0.12)', border: `1px solid ${prog.pct === 100 ? 'rgba(46,204,113,0.4)' : 'rgba(212,175,55,0.35)'}`, color: prog.pct === 100 ? '#7be3a8' : '#e8c96a', borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>{prog.pct}%</span>
                             </div>
-                            <button onClick={() => setShowMiniSiteModal(false)} disabled={miniSiteSaving || !!miniSiteUploading} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(212,175,55,0.3)', fontSize: '18px', cursor: 'pointer', color: '#d4af37', width: '34px', height: '34px', borderRadius: '50%', lineHeight: 1 }}>✕</button>
+                            <button onClick={() => setShowMiniSiteModal(false)} disabled={miniSiteSaving || !!miniSiteUploading} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(212,175,55,0.3)', fontSize: '18px', cursor: 'pointer', color: '#d4af37', width: '32px', height: '32px', borderRadius: '50%', lineHeight: 1, flexShrink: 0 }}>✕</button>
                         </div>
 
-                        {/* PROGRESS + QUICK ACTIONS */}
-                        <div style={{ padding: '12px 22px', borderBottom: '1px solid rgba(212,175,55,0.12)' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                                <span style={{ fontSize: '11px', color: '#c9b166', fontWeight: 'bold' }}>{prog.pct}% Complete</span>
+                        {/* PROGRESS + QUICK ACTIONS (never shrinks) */}
+                        <div style={{ padding: '10px 20px', borderBottom: '1px solid rgba(212,175,55,0.12)', flexShrink: 0 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
                                 <span style={{ fontSize: '10px', color: '#7a6f45' }}>{prog.missing.length ? `Add: ${prog.missing.slice(0, 3).join(', ')}${prog.missing.length > 3 ? '…' : ''}` : 'Looking premium!'}</span>
                             </div>
-                            <div style={{ height: '6px', borderRadius: '3px', background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                            <div style={{ height: '5px', borderRadius: '3px', background: 'rgba(255,255,255,0.08)', overflow: 'hidden', marginBottom: '8px' }}>
                                 <div style={{ height: '100%', width: `${prog.pct}%`, borderRadius: '3px', background: 'linear-gradient(90deg, #b8912f, #d4af37, #f1d77a)', transition: 'width 0.4s ease' }} />
                             </div>
-                            <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
-                                <button className="mini-site-btn" onClick={() => { window.location.hash = `#/studio/${getMiniSiteSlug()}`; }} style={{ ...ghostBtn, flex: 1, minWidth: '110px' }}>👁️ Live Preview</button>
-                                <button className="mini-site-btn" onClick={copyMiniSiteLink} style={{ ...ghostBtn, flex: 1, minWidth: '110px' }}>{miniSiteLinkCopied ? '✅ Copied!' : '🔗 Copy Link'}</button>
-                                <button className="mini-site-btn" onClick={downloadQrCard} style={{ ...goldBtn, flex: 1, minWidth: '110px' }}>📲 QR Card</button>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                <button className="mini-site-btn" onClick={() => { window.location.hash = `#/studio/${getMiniSiteSlug()}`; }} style={{ ...ghostBtn, flex: 1, minWidth: '100px', padding: '8px 10px', fontSize: '11px' }}>👁️ Preview</button>
+                                <button className="mini-site-btn" onClick={copyMiniSiteLink} style={{ ...ghostBtn, flex: 1, minWidth: '100px', padding: '8px 10px', fontSize: '11px' }}>{miniSiteLinkCopied ? '✅ Copied!' : '🔗 Copy Link'}</button>
+                                <button className="mini-site-btn" onClick={downloadQrCard} style={{ ...goldBtn, flex: 1, minWidth: '100px', padding: '8px 10px', fontSize: '11px' }}>📲 QR Card</button>
                             </div>
                         </div>
 
-                        {/* TABS */}
-                        <div style={{ display: 'flex', gap: '6px', padding: '10px 22px 0', overflowX: 'auto', borderBottom: '1px solid rgba(212,175,55,0.18)' }}>
-                            {msTabs.map(([key, label]) => (
-                                <button key={key} onClick={() => { setMiniSiteTab(key); if (key === 'updates') fetchMiniSiteLeads(); }} style={{ padding: '9px 14px', background: 'transparent', border: 'none', borderBottom: `2px solid ${miniSiteTab === key ? '#d4af37' : 'transparent'}`, color: miniSiteTab === key ? '#ffd700' : '#8a7f52', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}>{label}</button>
-                            ))}
+                        {/* STEP TABS (stepper, never shrinks) */}
+                        <div style={{ display: 'flex', gap: '6px', padding: '10px 20px 0', overflowX: 'auto', borderBottom: '1px solid rgba(212,175,55,0.18)', flexShrink: 0 }}>
+                            {msTabs.map(([key, label], i) => {
+                                const active = miniSiteTab === key;
+                                const done = i < stepIdx;
+                                return (
+                                    <button key={key} onClick={() => { setMiniSiteTab(key); if (key === 'updates') fetchMiniSiteLeads(); }} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px', background: active ? 'rgba(212,175,55,0.14)' : 'transparent', border: 'none', borderBottom: `2px solid ${active ? '#d4af37' : 'transparent'}`, borderRadius: '10px 10px 0 0', color: active ? '#ffd700' : done ? '#9a8a4a' : '#6b6136', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                        <span style={{ width: '18px', height: '18px', borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', background: active ? '#d4af37' : done ? 'rgba(46,204,113,0.2)' : 'rgba(255,255,255,0.07)', color: active ? '#0d0d10' : done ? '#7be3a8' : '#8a7f52', border: `1px solid ${active ? '#d4af37' : 'rgba(212,175,55,0.3)'}` }}>{done ? '✓' : i + 1}</span>
+                                        {label}
+                                    </button>
+                                );
+                            })}
                         </div>
 
-                        {/* TAB CONTENT */}
-                        <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        {/* TAB CONTENT (only scrollable region) */}
+                        <div style={{ padding: '18px 20px', overflowY: 'auto', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '14px' }}>
 
                             {miniSiteTab === 'brand' && (
                                 <>
                                     <div style={darkCard}>
                                         <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>🎨 Branding</h4>
                                         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap' }}>
-                                            <div style={{ width: '76px', height: '76px', borderRadius: '50%', border: '2px solid rgba(212,175,55,0.5)', background: '#14141c', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                                {miniSiteForm.logoUrl ? <img src={miniSiteForm.logoUrl} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: '26px' }}>🖼️</span>}
+                                            <div style={{ width: '76px', height: '76px', borderRadius: '50%', border: '2px solid rgba(212,175,55,0.5)', background: '#14141c', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, position: 'relative' }}>
+                                                {(localPreviews.logo || miniSiteForm.logoUrl) ? <img src={localPreviews.logo || miniSiteForm.logoUrl} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: '26px' }}>🖼️</span>}
+                                                {uploadJob && uploadJob.kind === 'logo' && renderUploadOverlay()}
                                             </div>
                                             <div style={{ flex: 1, minWidth: '200px' }}>
                                                 <span style={darkLabel}>Studio Logo (circle avatar on your page)</span>
-                                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                                                    <label className="mini-site-btn" style={{ ...goldBtn, cursor: 'pointer' }}>
-                                                        {miniSiteUploading === 'logo' ? 'Uploading...' : '📤 Upload Logo'}
+                                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                                    <label className="mini-site-btn" style={{ ...goldBtn, cursor: miniSiteUploading ? 'wait' : 'pointer', opacity: miniSiteUploading && miniSiteUploading !== 'logo' ? 0.5 : 1 }}>
+                                                        {miniSiteUploading === 'logo' ? 'Uploading...' : (miniSiteForm.logoUrl || localPreviews.logo) ? '🔄 Change Logo' : '📤 Upload Logo'}
                                                         <input type="file" accept="image/*" style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSiteLogoUpload(e.target.files[0]); e.target.value = ''; }} />
                                                     </label>
                                                     {miniSiteForm.logoUrl && <button className="mini-site-btn" onClick={() => updateMiniSite({ logoUrl: '' })} style={delBtn}>Remove</button>}
-                                                    <input style={{ ...darkInput, flex: 1, minWidth: '160px' }} placeholder="...or paste logo URL" value={miniSiteForm.logoUrl} onChange={(e) => updateMiniSite({ logoUrl: e.target.value })} />
+                                                    {!miniSiteForm.logoUrl && !localPreviews.logo && <input style={{ ...darkInput, flex: 1, minWidth: '160px' }} placeholder="...or paste logo URL" value={miniSiteForm.logoUrl} onChange={(e) => updateMiniSite({ logoUrl: e.target.value })} />}
                                                 </div>
                                             </div>
                                         </div>
                                         <span style={darkLabel}>Cover Banner</span>
-                                        <div style={{ height: '110px', borderRadius: '12px', margin: '6px 0 8px', background: miniSiteForm.coverImage ? `url(${miniSiteForm.coverImage}) center/cover` : 'linear-gradient(135deg, #14141c, #3a2a0a)', border: '1px solid rgba(212,175,55,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#d4af37', fontSize: '12px', fontWeight: 'bold' }}>
-                                            {!miniSiteForm.coverImage && 'No cover yet — dark gold gradient will be used'}
+                                        <div style={{ height: '110px', borderRadius: '12px', margin: '6px 0 8px', background: (localPreviews.cover || miniSiteForm.coverImage) ? `url(${localPreviews.cover || miniSiteForm.coverImage}) center/cover` : 'linear-gradient(135deg, #14141c, #3a2a0a)', border: '1px solid rgba(212,175,55,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#d4af37', fontSize: '12px', fontWeight: 'bold', position: 'relative', overflow: 'hidden' }}>
+                                            {!(localPreviews.cover || miniSiteForm.coverImage) && 'No cover yet — dark gold gradient will be used'}
+                                            {uploadJob && uploadJob.kind === 'cover' && renderUploadOverlay()}
                                         </div>
-                                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                                            <label className="mini-site-btn" style={{ ...ghostBtn, cursor: 'pointer' }}>
-                                                {miniSiteUploading === 'cover' ? 'Uploading...' : '📤 Upload Cover'}
+                                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                            <label className="mini-site-btn" style={{ ...ghostBtn, cursor: miniSiteUploading ? 'wait' : 'pointer', opacity: miniSiteUploading && miniSiteUploading !== 'cover' ? 0.5 : 1 }}>
+                                                {miniSiteUploading === 'cover' ? 'Uploading...' : (miniSiteForm.coverImage || localPreviews.cover) ? '🔄 Change Cover' : '📤 Upload Cover'}
                                                 <input type="file" accept="image/*" style={{ display: 'none' }} disabled={!!miniSiteUploading} onChange={(e) => { handleMiniSiteCoverUpload(e.target.files[0]); e.target.value = ''; }} />
                                             </label>
                                             {miniSiteForm.coverImage && <button className="mini-site-btn" onClick={() => updateMiniSite({ coverImage: '' })} style={delBtn}>Remove</button>}
-                                            <input style={{ ...darkInput, flex: 1, minWidth: '180px' }} placeholder="...or paste cover URL" value={miniSiteForm.coverImage} onChange={(e) => updateMiniSite({ coverImage: e.target.value })} />
+                                            {!miniSiteForm.coverImage && !localPreviews.cover && <input style={{ ...darkInput, flex: 1, minWidth: '180px' }} placeholder="...or paste cover URL" value={miniSiteForm.coverImage} onChange={(e) => updateMiniSite({ coverImage: e.target.value })} />}
                                         </div>
                                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
                                             <input style={darkInput} maxLength={160} placeholder="Tagline (e.g. Cinematic Wedding Stories)" value={miniSiteForm.tagline} onChange={(e) => updateMiniSite({ tagline: e.target.value })} />
@@ -2503,6 +2620,12 @@ const StudioDashboard = ({ user, onLogout }) => {
                                             <div key={url + i} style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', overflow: 'hidden', background: '#14141c', border: '1px solid rgba(212,175,55,0.2)' }}>
                                                 <img src={url} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
                                                 <button onClick={() => updateMiniSite({ portfolioImages: miniSiteForm.portfolioImages.filter((_, j) => j !== i) })} style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '50%', border: 'none', background: 'rgba(0,0,0,0.7)', color: '#fff', fontSize: '11px', cursor: 'pointer' }}>✕</button>
+                                            </div>
+                                        ))}
+                                        {uploadJob && uploadJob.kind === 'portfolio' && uploadJob.files && uploadJob.files.map((f, i) => (
+                                            <div key={`uploading-${i}`} style={{ position: 'relative', paddingTop: '100%', borderRadius: '10px', overflow: 'hidden', background: '#14141c', border: '1px solid rgba(212,175,55,0.4)' }}>
+                                                <img src={f.preview} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                {renderUploadOverlay(f.status === 'done' ? 100 : (f.status === 'upload' ? f.pct : 8))}
                                             </div>
                                         ))}
                                         {miniSiteForm.portfolioImages.length < 12 && (
@@ -2591,15 +2714,22 @@ const StudioDashboard = ({ user, onLogout }) => {
                             )}
                         </div>
 
-                        {/* FOOTER */}
-                        <div style={{ padding: '14px 22px', borderTop: '1px solid rgba(212,175,55,0.18)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {/* FOOTER — guided step flow (never shrinks) */}
+                        <div style={{ padding: '12px 20px', borderTop: '1px solid rgba(212,175,55,0.18)', display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0 }}>
                             {miniSiteMsg && (
                                 <div style={{ fontSize: '12px', fontWeight: 'bold', padding: '8px 12px', borderRadius: '10px', background: miniSiteMsg.type === 'success' ? 'rgba(46,204,113,0.12)' : 'rgba(231,76,60,0.12)', color: miniSiteMsg.type === 'success' ? '#7be3a8' : '#ff8a80', border: `1px solid ${miniSiteMsg.type === 'success' ? 'rgba(46,204,113,0.35)' : 'rgba(231,76,60,0.35)'}` }}>{miniSiteMsg.text}</div>
                             )}
                             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                                <button className="mini-site-btn" onClick={() => window.location.hash = `#/studio/${getMiniSiteSlug()}`} style={{ ...ghostBtn, flex: 1, minWidth: '140px' }}>👁️ Preview Live Site</button>
-                                <button className="mini-site-btn" onClick={saveMiniSite} disabled={miniSiteSaving || !!miniSiteUploading} style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>{miniSiteSaving ? 'Saving...' : '💾 Save Changes'}</button>
+                                {stepIdx > 0 && (
+                                    <button className="mini-site-btn" onClick={() => goMiniSiteStep(-1)} disabled={miniSiteSaving || !!miniSiteUploading} style={{ ...ghostBtn, flex: 1, minWidth: '120px', padding: '12px' }}>← Previous</button>
+                                )}
+                                {stepIdx < MINI_SITE_STEPS.length - 1 ? (
+                                    <button className="mini-site-btn" onClick={saveAndNextMiniSite} disabled={miniSiteSaving || !!miniSiteUploading} style={{ flex: 2, minWidth: '160px', padding: '12px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>{miniSiteSaving ? 'Saving...' : '💾 Save & Next →'}</button>
+                                ) : (
+                                    <button className="mini-site-btn" onClick={saveMiniSite} disabled={miniSiteSaving || !!miniSiteUploading} style={{ flex: 2, minWidth: '160px', padding: '12px', background: 'linear-gradient(135deg, #2ecc71, #27ae60)', color: '#0d0d10', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}>{miniSiteSaving ? 'Saving...' : '✅ Save & Publish'}</button>
+                                )}
                             </div>
+                            <p style={{ margin: 0, textAlign: 'center', color: '#5f5636', fontSize: '10px' }}>Step {stepIdx + 1} of {MINI_SITE_STEPS.length} — {msTabs[stepIdx][1]}</p>
                         </div>
                     </div>
                 </div>
