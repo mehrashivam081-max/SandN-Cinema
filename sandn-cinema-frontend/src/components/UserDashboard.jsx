@@ -134,6 +134,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     const [activeMatchedGroup, setActiveMatchedGroup] = useState(null);
     const [faceActionLoading, setFaceActionLoading] = useState(''); // '', 'download', 'saveDownload'
     const [faceActionMsg, setFaceActionMsg] = useState(null); // { type: 'success'|'error', text } — inline modal banner
+    const [faceJustSaved, setFaceJustSaved] = useState(0); // >0 → show "Open & Unlock" confirmation in modal
     const pendingQrSaveRef = useRef(null);
     const extraSavedUrlsRef = useRef(new Set());
     const [scanError, setScanError] = useState(null);
@@ -293,6 +294,8 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                 setShowFaceScanModal(false);
                 setMatchedView('FOLDERS');
                 setActiveMatchedGroup(null);
+                setFaceActionMsg(null);
+                setFaceJustSaved(0);
                 setShowMatchedModal(true);
                 
                 showToast(`Found ${response.data.matchedPhotos.length} matching photos!`, 'success');
@@ -396,39 +399,13 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         setShowMatchedModal(false);
         setMatchedView('FOLDERS');
         setActiveMatchedGroup(null);
+        setFaceActionMsg(null);
+        setFaceJustSaved(0);
     };
 
     const openMatchedGroup = (group) => {
         setActiveMatchedGroup(group);
         setMatchedView('GRID');
-    };
-
-    const downloadFacePhotoUrls = async (urls) => {
-        for (const url of urls) {
-            await handleDownload(url);
-        }
-    };
-
-    const handleMatchedDownload = async () => {
-        if (faceSelected.length === 0 || faceActionLoading || faceSaving) return;
-        const urls = [...faceSelected];
-        setFaceActionLoading('download');
-        setFaceActionMsg(null);
-        try {
-            await downloadFacePhotoUrls(urls);
-            markFacePhotosDownloaded(urls);
-            setFaceSelected(prev => prev.filter(u => !urls.includes(u)));
-            const msg = `Downloaded ${urls.length} photo(s) ⬇️`;
-            setFaceActionMsg({ type: 'success', text: msg });
-            showToast(msg, 'success');
-        } catch (e) {
-            console.log('Face photo download failed:', e.message);
-            const msg = e?.response?.data?.message || e?.message || 'Download failed';
-            setFaceActionMsg({ type: 'error', text: msg });
-            showToast(msg, 'error');
-        } finally {
-            setFaceActionLoading('');
-        }
     };
 
     const saveFacePhotosToSnevio = async () => {
@@ -452,6 +429,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         window.dispatchEvent(new Event('focus'));
         const msg = `Saved ${res.data.savedCount ?? savedUrls.length} photo(s) to "Snevio Photography" 📁`;
         setFaceActionMsg({ type: 'success', text: msg });
+        setFaceJustSaved(res.data.savedCount ?? savedUrls.length);
         showToast(msg, 'success');
     };
 
@@ -471,38 +449,6 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             }
         } catch (e) {
             console.log('Save-to-folder failed:', e.message);
-            const msg = e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography';
-            setFaceActionMsg({ type: 'error', text: msg });
-            showToast(msg, 'error');
-        } finally {
-            setFaceSaving(false);
-            setFaceActionLoading('');
-        }
-    };
-
-    const handleMatchedSaveAndDownload = async () => {
-        if (faceSelected.length === 0 || faceSaving || faceActionLoading) return;
-        const urls = [...faceSelected];
-        setFaceSaving(true);
-        setFaceActionLoading('saveDownload');
-        setFaceActionMsg(null);
-        try {
-            const res = await saveFacePhotosToSnevio();
-            if (res.data && res.data.success) {
-                applySavedFacePhotos(res);
-                await downloadFacePhotoUrls(urls);
-                markFacePhotosDownloaded(urls);
-                setFaceSelected(prev => prev.filter(u => !urls.includes(u)));
-                const msg = `Saved & downloaded ${urls.length} photo(s) ⬇️`;
-                setFaceActionMsg({ type: 'success', text: msg });
-                showToast(msg, 'success');
-            } else {
-                const msg = (res.data && res.data.message) || 'Failed to save photos';
-                setFaceActionMsg({ type: 'error', text: msg });
-                showToast(msg, 'error');
-            }
-        } catch (e) {
-            console.log('Save & download failed:', e.message);
             const msg = e?.response?.data?.message || e?.message || 'Error saving photos to Snevio Photography';
             setFaceActionMsg({ type: 'error', text: msg });
             showToast(msg, 'error');
@@ -5868,6 +5814,10 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                                                             {photo.confidence}%
                                                         </div>
                                                     )}
+                                                    {/* SNEVIO watermark — deters easy saving */}
+                                                    <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', userSelect: 'none' }}>
+                                                        <span style={{ color: 'rgba(255,255,255,0.13)', fontSize: '24px', fontWeight: '900', letterSpacing: '6px', transform: 'rotate(-18deg)' }}>SNEVIO</span>
+                                                    </div>
                                                 </div>
                                             );
                                         })}
@@ -5877,31 +5827,36 @@ const UserDashboard = ({ user, userData, onLogout }) => {
 
                             {/* Sticky glassmorphic action footer */}
                             <div style={{ flexShrink: 0, borderTop: '1px solid rgba(212,175,55,0.25)', background: 'rgba(13,13,16,0.85)', backdropFilter: 'blur(16px)', padding: '12px 16px calc(14px + env(safe-area-inset-bottom))', boxSizing: 'border-box' }}>
-                                <div style={{ color: '#a89568', fontSize: '11px', textAlign: 'center', marginBottom: '10px', lineHeight: 1.4 }}>
-                                    Added photos are saved permanently in Snevio Photography for anytime access.
-                                </div>
-                                {faceActionMsg && (
-                                    <div style={{
-                                        background: faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.12)' : 'rgba(231,76,60,0.12)',
-                                        border: `1px solid ${faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.5)' : 'rgba(231,76,60,0.5)'}`,
-                                        color: faceActionMsg.type === 'success' ? '#7dffb0' : '#ff9d94',
-                                        borderRadius: '10px', padding: '9px 12px', fontSize: '12px', fontWeight: 'bold',
-                                        textAlign: 'center', marginBottom: '10px', lineHeight: 1.4
-                                    }}>
-                                        {faceActionMsg.text}
-                                    </div>
+                                {faceJustSaved > 0 ? (
+                                    <>
+                                        <div style={{ background: 'rgba(46,204,113,0.1)', border: '1px solid rgba(46,204,113,0.4)', color: '#7dffb0', borderRadius: '12px', padding: '12px', fontSize: '13px', fontWeight: 'bold', textAlign: 'center', marginBottom: '12px', lineHeight: 1.5 }}>
+                                            ✅ {faceJustSaved} photo{faceJustSaved === 1 ? '' : 's'} saved to Snevio Photography!
+                                        </div>
+                                        <button onClick={openSnevioPhotography} style={{ ...goldBtn, background: 'linear-gradient(135deg, #FFD700, #d4af37, #b8941f)', color: '#000', boxShadow: '0 6px 20px rgba(212,175,55,0.35)' }}>
+                                            🔓 Open &amp; Unlock in Snevio Photography →
+                                        </button>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div style={{ color: '#a89568', fontSize: '11px', textAlign: 'center', marginBottom: '10px', lineHeight: 1.4 }}>
+                                            Save your matched photos to Snevio Photography to unlock &amp; download them anytime.
+                                        </div>
+                                        {faceActionMsg && (
+                                            <div style={{
+                                                background: faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.12)' : 'rgba(231,76,60,0.12)',
+                                                border: `1px solid ${faceActionMsg.type === 'success' ? 'rgba(46,204,113,0.5)' : 'rgba(231,76,60,0.5)'}`,
+                                                color: faceActionMsg.type === 'success' ? '#7dffb0' : '#ff9d94',
+                                                borderRadius: '10px', padding: '9px 12px', fontSize: '12px', fontWeight: 'bold',
+                                                textAlign: 'center', marginBottom: '10px', lineHeight: 1.4
+                                            }}>
+                                                {faceActionMsg.text}
+                                            </div>
+                                        )}
+                                        <button onClick={handleMatchedSave} disabled={busy || selCount === 0} style={{ ...goldBtn, background: 'linear-gradient(135deg, #FFD700, #d4af37, #b8941f)', color: '#000', boxShadow: '0 6px 20px rgba(212,175,55,0.35)' }}>
+                                            {faceActionLoading === 'save' ? 'Saving…' : `✨ Save to Snevio Photography (${selCount})`}
+                                        </button>
+                                    </>
                                 )}
-                                <button onClick={handleMatchedSaveAndDownload} disabled={busy || selCount === 0} style={{ ...goldBtn, background: 'linear-gradient(135deg, #FFD700, #d4af37, #b8941f)', color: '#000', boxShadow: '0 6px 20px rgba(212,175,55,0.35)', marginBottom: '8px' }}>
-                                    {faceActionLoading === 'saveDownload' ? 'Saving & Downloading…' : `⚡ Add & Download (${selCount})`}
-                                </button>
-                                <div style={{ display: 'flex', gap: '8px' }}>
-                                    <button onClick={handleMatchedSave} disabled={busy || selCount === 0} style={{ ...darkBtn, flex: 1 }}>
-                                        {faceActionLoading === 'save' ? 'Saving…' : `📁 Add to Snevio (${selCount})`}
-                                    </button>
-                                    <button onClick={handleMatchedDownload} disabled={busy || selCount === 0} style={{ ...darkBtn, flex: 1 }}>
-                                        {faceActionLoading === 'download' ? 'Downloading…' : `⬇ Download (${selCount})`}
-                                    </button>
-                                </div>
                             </div>
                         </div>
                     </div>

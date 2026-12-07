@@ -6166,7 +6166,13 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
         const targetFolderName = (folderName || 'Snevio Photography').toString().slice(0, 60);
         const isDefaultTarget = targetFolderName.trim().toLowerCase() === 'snevio photography';
 
-        const account = await User.findOne({ mobile });
+        // Resolve account across User/Studio/Admin (same precedence as findAccount)
+        const cleanId = getCleanMobile(mobile);
+        const accountQuery = cleanId.includes('@') ? { email: cleanId } : { mobile: cleanId };
+        let account = await User.findOne(accountQuery).lean();
+        let AccountModel = User;
+        if (!account) { account = await Studio.findOne(accountQuery).lean(); AccountModel = Studio; }
+        if (!account) { account = await Admin.findOne(accountQuery).lean(); AccountModel = Admin; }
         if (!account) return res.json({ success: false, message: 'User account not found' });
 
         let data = account.uploadedData;
@@ -6213,8 +6219,13 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
             savedUrls.push(url);
         }
 
-        account.uploadedData = data;
-        await account.save({ strict: false });
+        // Persist via updateOne $set — uploadedData is a Mixed field and Mongoose
+        // does not reliably track nested mutations on document.save()
+        await AccountModel.updateOne(
+            { _id: account._id },
+            { $set: { uploadedData: data } },
+            { strict: false }
+        );
 
         res.json({ success: true, folderName: targetFolderName, savedCount: savedUrls.length, savedUrls });
     } catch (error) {
