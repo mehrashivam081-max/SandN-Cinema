@@ -93,6 +93,8 @@ const StudioDashboard = ({ user, onLogout }) => {
     const [uploadJob, setUploadJob] = useState(null); // {kind, phase, progress/pct, files[], current, total, startTime}
     const [uploadTick, setUploadTick] = useState(0);
     const [localPreviews, setLocalPreviews] = useState({ logo: '', cover: '', portfolio: [] });
+    const [mapLocating, setMapLocating] = useState(false);
+    const [mapLocMsg, setMapLocMsg] = useState('');
     const qrCardRef = useRef(null);
 
     // Tick every 500ms while an upload job is active (drives the "(3s)" elapsed label)
@@ -617,6 +619,31 @@ const StudioDashboard = ({ user, onLogout }) => {
     };
     const updateMiniSitePost = (id, patch) => setMiniSiteForm(prev => ({ ...prev, posts: (prev.posts || []).map(p => p.id === id ? { ...p, ...patch } : p) }));
     const removeMiniSitePost = (id) => setMiniSiteForm(prev => ({ ...prev, posts: (prev.posts || []).filter(p => p.id !== id) }));
+
+    const useCurrentLocationForMap = () => {
+        if (!navigator.geolocation) {
+            setMapLocMsg('⚠️ Location not supported on this device — paste the Maps link manually.');
+            setTimeout(() => setMapLocMsg(''), 4000);
+            return;
+        }
+        setMapLocating(true); setMapLocMsg('');
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                const lat = pos.coords.latitude.toFixed(6);
+                const lng = pos.coords.longitude.toFixed(6);
+                updateMiniSite({ mapsUrl: `https://www.google.com/maps?q=${lat},${lng}` });
+                setMapLocMsg('✅ Current location added!');
+                setMapLocating(false);
+                setTimeout(() => setMapLocMsg(''), 3000);
+            },
+            () => {
+                setMapLocMsg('⚠️ Location access denied — paste the Maps link manually.');
+                setMapLocating(false);
+                setTimeout(() => setMapLocMsg(''), 4000);
+            },
+            { timeout: 10000, maximumAge: 300000 }
+        );
+    };
 
     const fetchMiniSiteLeads = async () => {
         setMiniSiteLeadsLoading(true);
@@ -2596,7 +2623,15 @@ const StudioDashboard = ({ user, onLogout }) => {
                                         <h4 style={{ margin: '0 0 12px', color: '#ffd700', fontSize: '14px' }}>📞 Contact</h4>
                                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
                                             <input style={darkInput} placeholder="WhatsApp number (e.g. 9876543210)" value={miniSiteForm.whatsappNumber} onChange={(e) => updateMiniSite({ whatsappNumber: e.target.value.replace(/[^\d+]/g, '') })} />
-                                            <input style={darkInput} placeholder="Google Maps link" value={miniSiteForm.mapsUrl} onChange={(e) => updateMiniSite({ mapsUrl: e.target.value })} />
+                                            <div>
+                                                <div style={{ display: 'flex', gap: '6px' }}>
+                                                    <input style={{ ...darkInput, flex: 1 }} placeholder="Google Maps link" value={miniSiteForm.mapsUrl} onChange={(e) => updateMiniSite({ mapsUrl: e.target.value })} />
+                                                    <button type="button" onClick={useCurrentLocationForMap} disabled={mapLocating} className="mini-site-btn" style={{ ...ghostBtn, padding: '10px 12px', fontSize: '11px', whiteSpace: 'nowrap', cursor: mapLocating ? 'wait' : 'pointer', opacity: mapLocating ? 0.7 : 1 }}>
+                                                        {mapLocating ? '⏳ Locating...' : '📍 Use Current Location'}
+                                                    </button>
+                                                </div>
+                                                {mapLocMsg && <p style={{ margin: '6px 0 0', fontSize: '11px', fontWeight: 'bold', color: mapLocMsg.startsWith('✅') ? '#7be3a8' : '#ff8a80' }}>{mapLocMsg}</p>}
+                                            </div>
                                         </div>
                                     </div>
                                 </>

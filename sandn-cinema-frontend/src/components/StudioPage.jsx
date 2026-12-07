@@ -77,6 +77,7 @@ const StudioPage = () => {
     const [inquiry, setInquiry] = useState({ name: '', phone: '', eventDate: '', eventType: 'Wedding', message: '' });
     const [inquiryStatus, setInquiryStatus] = useState('idle'); // idle | sending | sent | error
     const [inquiryError, setInquiryError] = useState('');
+    const [scanNotice, setScanNotice] = useState('');
 
     const pp = studioData ? cleanPublicProfile(studioData.publicProfile) : null;
     const portfolio = pp ? pp.portfolioImages : [];
@@ -299,7 +300,17 @@ const StudioPage = () => {
                                             <p style={{ margin: 0, color: '#d4af37', fontSize: '11px', fontWeight: 'bold' }}>{schedule}</p>
                                         </div>
                                         <button
-                                            onClick={() => { window.location.hash = `#/?scan=${encodeURIComponent(ev.sessionId)}`; }}
+                                            onClick={() => {
+                                                // Studio/Admin owners can't run a guest Face Scan — warn instead of bouncing them
+                                                let role = '';
+                                                try { role = (JSON.parse(localStorage.getItem('user') || sessionStorage.getItem('user') || '{}') || {}).role || ''; } catch (e) {}
+                                                if (['STUDIO', 'ADMIN', 'OWNER'].includes(role)) {
+                                                    setScanNotice("You're logged in with a Studio account. Open this Mini-Website in an Incognito tab or log in as a Guest/User to test Face Scan.");
+                                                    setTimeout(() => setScanNotice(''), 6000);
+                                                    return;
+                                                }
+                                                window.location.hash = `#/?scan=${encodeURIComponent(ev.sessionId)}`;
+                                            }}
                                             style={{ background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '10px', padding: '10px 18px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
                                         >
                                             🎭 Find My Photos
@@ -372,6 +383,13 @@ const StudioPage = () => {
                     SNE<span style={{ color: '#FFD700' }}>VIO</span>
                 </h2>
             </div>
+
+            {/* STUDIO-ROLE FACE SCAN NOTICE */}
+            {scanNotice && (
+                <div style={{ position: 'fixed', bottom: '24px', left: '50%', transform: 'translateX(-50%)', background: 'rgba(13,13,16,0.95)', border: '1px solid rgba(212,175,55,0.4)', color: '#e8c96a', padding: '12px 20px', borderRadius: '14px', fontSize: '13px', fontWeight: 'bold', zIndex: 999999, maxWidth: '90vw', textAlign: 'center', boxShadow: '0 10px 30px rgba(0,0,0,0.6)' }}>
+                    {scanNotice}
+                </div>
+            )}
 
             {/* BOOK A SHOOT — QUICK INQUIRY POPUP (Black & Gold) */}
             {showInquiry && (
