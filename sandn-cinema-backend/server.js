@@ -6043,16 +6043,42 @@ app.get('/api/qr-session/live-events', async (req, res) => {
         .sort({ startTime: 1 })
         .lean();
 
-        const events = sessions.map(s => ({
-            sessionId: s.sessionId,
-            title: s.title,
-            venueName: s.venueName || '',
-            latitude: s.latitude,
-            longitude: s.longitude,
-            startTime: s.startTime,
-            endTime: s.endTime,
-            studioName: s.studioName || ''
-        }));
+        // Enrich with Studio info (studioId stores the studio's mobile number)
+        const studioIds = [...new Set(sessions.map(s => s.studioId).filter(Boolean))];
+        const studioNames = [...new Set(sessions.map(s => s.studioName).filter(Boolean))];
+        const [studiosByMobile, studiosByName] = await Promise.all([
+            studioIds.length ? Studio.find({ mobile: { $in: studioIds } }).select('mobile studioName ownerName').lean() : [],
+            studioNames.length ? Studio.find({ studioName: { $in: studioNames } }).select('mobile studioName ownerName').lean() : []
+        ]);
+        const studioByMobile = {};
+        studiosByMobile.forEach(st => { if (st.mobile) studioByMobile[st.mobile] = st; });
+        const studioByName = {};
+        studiosByName.forEach(st => { if (st.studioName) studioByName[st.studioName] = st; });
+
+        const events = sessions.map(s => {
+            const studio = (s.studioId && studioByMobile[s.studioId]) || (s.studioName && studioByName[s.studioName]) || null;
+            const displayName = s.studioName || (studio && (studio.studioName || studio.ownerName)) || '';
+            const slug = displayName.trim().replace(/\s+/g, '-');
+            const photos = Array.isArray(s.uploadedPhotos) ? s.uploadedPhotos : [];
+            const regs = Array.isArray(s.registeredUsers) ? s.registeredUsers : [];
+            const thumbs = photos.slice(0, 3)
+                .map(p => (typeof p === 'string' ? p : (p && p.url) || ''))
+                .filter(Boolean);
+            return {
+                sessionId: s.sessionId,
+                title: s.title,
+                venueName: s.venueName || '',
+                latitude: s.latitude,
+                longitude: s.longitude,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                studioName: displayName,
+                studioSlug: slug ? encodeURIComponent(slug) : '',
+                photoCount: photos.length,
+                guestCount: regs.length,
+                previewThumbs: thumbs
+            };
+        });
 
         res.json({ success: true, events });
     } catch (error) {

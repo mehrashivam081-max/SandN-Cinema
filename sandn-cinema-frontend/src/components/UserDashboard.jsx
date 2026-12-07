@@ -245,9 +245,12 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         startCamera();
     };
 
+    const [faceScanSessionId, setFaceScanSessionId] = useState(null); // 🔒 optional: lock scan to a specific event session
+
     // 🎭 OPEN MODAL AND START CAMERA
-    const openFaceScanModal = () => {
+    const openFaceScanModal = (sessionId = null) => {
         console.log('🎭 Opening face scan modal');
+        setFaceScanSessionId(typeof sessionId === 'string' && sessionId ? sessionId : null);
         setCapturedImage(null);
         setShowFaceScanModal(true);
         startCamera();
@@ -274,7 +277,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             const response = await axios.post(`${API_ORIGIN}/api/face-scan`, {
                 selfieImage: capturedImage,
                 mobile: scanMobile,
-                sessionId: activeSessionId || undefined
+                sessionId: faceScanSessionId || activeSessionId || undefined
             }, {
                 timeout: 45000, // 45 second timeout (QR collection search + regular fallback)
                 headers: {
@@ -637,6 +640,29 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     };
 
     const formatEventTime = (d) => d ? new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+
+    // 📅 "Today • 9:40 AM – 6:00 PM" / "Live Today" when times missing or identical
+    const formatEventSchedule = (ev) => {
+        const s = ev.startTime ? new Date(ev.startTime) : null;
+        const e = ev.endTime ? new Date(ev.endTime) : null;
+        if (!s && !e) return 'Live Today';
+        if (s && e && s.getTime() === e.getTime()) return 'Live Today';
+        const dayLabel = (d) => {
+            const today = new Date();
+            const sameDay = d.toDateString() === today.toDateString();
+            return sameDay ? 'Today' : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+        };
+        const startStr = s ? formatEventTime(s) : '';
+        const endStr = e ? formatEventTime(e) : '';
+        const timeRange = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr);
+        const day = (s || e) ? dayLabel(s || e) : '';
+        return day ? `${day} • ${timeRange}` : timeRange;
+    };
+
+    const openStudioMiniSite = (slug) => {
+        if (!slug) return;
+        window.open(`${window.location.origin}${window.location.pathname}#/studio/${slug}`, '_blank', 'noopener,noreferrer');
+    };
 
     useEffect(() => {
         let cancelled = false;
@@ -5177,7 +5203,14 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             {showLiveEventsModal && (
                 <div onClick={() => setShowLiveEventsModal(false)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(6px)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
                     <div onClick={(e) => e.stopPropagation()} style={{ background: 'linear-gradient(145deg, #14141c, #0b0b10)', border: '1px solid rgba(255, 215, 0, 0.3)', borderRadius: '22px', maxWidth: '520px', width: '92%', maxHeight: '80vh', padding: '24px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.6)', boxSizing: 'border-box' }}>
-                        <style>{`.live-event-directions-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(245,158,11,0.4); }`}</style>
+                        <style>{`
+                            .live-event-directions-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(212,175,55,0.35); }
+                            .live-event-card { transition: transform 0.25s ease, box-shadow 0.25s ease; }
+                            .live-event-card:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(212,175,55,0.15), inset 0 1px 0 rgba(212,175,55,0.4); }
+                            .live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ff3b30; margin-right: 6px; animation: livePulse 1.2s ease-in-out infinite; }
+                            @keyframes livePulse { 0%,100% { box-shadow: 0 0 0 0 rgba(255,59,48,0.55); opacity: 1; } 50% { box-shadow: 0 0 0 6px rgba(255,59,48,0); opacity: 0.75; } }
+                            .live-thumb { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(212,175,55,0.5); filter: blur(2px); flex-shrink: 0; }
+                        `}</style>
                         <div style={{ padding: '0 0 14px 0', borderBottom: '1px solid rgba(255,215,0,0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
                             <div>
                                 <h3 style={{ color: '#FFD700', margin: 0, fontSize: '18px' }}>🔴 Live Events Near You</h3>
@@ -5193,30 +5226,66 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                                     const status = getLiveEventStatus(ev);
                                     const hasCoords = ev.latitude != null && ev.longitude != null;
                                     const dist = (liveEventUserCoords && hasCoords) ? haversineKm(liveEventUserCoords.lat, liveEventUserCoords.lon, Number(ev.latitude), Number(ev.longitude)) : null;
+                                    const thumbs = Array.isArray(ev.previewThumbs) ? ev.previewThumbs.slice(0, 3) : [];
+                                    const extraPhotos = Math.max(0, (ev.photoCount || 0) - thumbs.length);
                                     return (
-                                        <div key={ev.sessionId} style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '14px', padding: '14px', marginBottom: '12px', boxSizing: 'border-box', display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <span style={{ fontSize: '10px', fontWeight: 'bold', padding: '4px 10px', borderRadius: '20px', background: status === 'LIVE' ? 'rgba(231,76,60,0.2)' : 'rgba(245,158,11,0.2)', color: status === 'LIVE' ? '#ff6b6b' : '#f5a623', border: `1px solid ${status === 'LIVE' ? 'rgba(231,76,60,0.5)' : 'rgba(245,158,11,0.5)'}`, whiteSpace: 'nowrap', display: 'inline-block', marginBottom: '6px' }}>
-                                                    {status === 'LIVE' ? '🔴 LIVE NOW' : '🟡 Starting Soon'}
+                                        <div key={ev.sessionId} className="live-event-card" style={{ background: '#0d0d10', border: '1px solid rgba(212,175,55,0.28)', borderTop: '2px solid rgba(212,175,55,0.55)', borderRadius: '16px', padding: '16px', marginBottom: '14px', boxSizing: 'border-box', boxShadow: '0 8px 24px rgba(0,0,0,0.45), inset 0 1px 0 rgba(212,175,55,0.15)' }}>
+                                            {/* Header row: LIVE badge + distance pill */}
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                                                <span style={{ fontSize: '10px', fontWeight: 'bold', padding: '4px 10px', borderRadius: '20px', background: status === 'LIVE' ? 'rgba(255,59,48,0.12)' : 'rgba(212,175,55,0.12)', color: status === 'LIVE' ? '#ff6b6b' : '#d4af37', border: `1px solid ${status === 'LIVE' ? 'rgba(255,59,48,0.4)' : 'rgba(212,175,55,0.4)'}`, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center' }}>
+                                                    {status === 'LIVE' && <span className="live-dot" />}
+                                                    {status === 'LIVE' ? 'LIVE NOW' : '🟡 STARTING SOON'}
                                                 </span>
-                                                <h4 style={{ color: '#fff', fontSize: '15px', margin: '0 0 4px 0', fontWeight: 'bold' }}>{ev.title}</h4>
-                                                {ev.venueName && <p style={{ color: '#ccc', fontSize: '12px', margin: '0 0 4px 0' }}>📍 {ev.venueName}</p>}
-                                                {(ev.startTime || ev.endTime) && (
-                                                    <p style={{ color: '#f5a623', fontSize: '11px', margin: '0 0 4px 0', fontWeight: 'bold' }}>
-                                                        {ev.startTime ? formatEventTime(ev.startTime) : ''}{ev.startTime && ev.endTime ? ' – ' : ''}{ev.endTime ? formatEventTime(ev.endTime) : ''}
-                                                    </p>
-                                                )}
-                                                {ev.studioName && <p style={{ color: '#888', fontSize: '11px', margin: 0 }}>by {ev.studioName}</p>}
-                                            </div>
-                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px', flexShrink: 0 }}>
                                                 {dist != null && (
-                                                    <span style={{ background: 'rgba(126,200,227,0.12)', border: '1px solid rgba(126,200,227,0.4)', color: '#7ec8e3', borderRadius: '20px', padding: '4px 10px', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
-                                                        📍 {dist.toFixed(1)} km away
-                                                    </span>
+                                                    dist < 0.2 ? (
+                                                        <span style={{ background: 'rgba(46,204,113,0.12)', border: '1px solid rgba(46,204,113,0.45)', color: '#2ecc71', borderRadius: '20px', padding: '4px 10px', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                                                            📍 You're at Venue
+                                                        </span>
+                                                    ) : (
+                                                        <span style={{ background: 'rgba(212,175,55,0.1)', border: '1px solid rgba(212,175,55,0.35)', color: '#d4af37', borderRadius: '20px', padding: '4px 10px', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                                                            📍 {dist.toFixed(1)} km away
+                                                        </span>
+                                                    )
                                                 )}
+                                            </div>
+
+                                            <h4 style={{ color: '#fff', fontSize: '16px', margin: '0 0 3px 0', fontWeight: 'bold' }}>{ev.title}</h4>
+                                            {ev.venueName && <p style={{ color: '#bbb', fontSize: '12px', margin: '0 0 4px 0' }}>📍 {ev.venueName}</p>}
+                                            <p style={{ color: '#d4af37', fontSize: '11px', margin: '0 0 8px 0', fontWeight: 'bold' }}>{formatEventSchedule(ev)}</p>
+
+                                            {/* Studio mini-website link */}
+                                            {ev.studioName && (
+                                                <button onClick={() => openStudioMiniSite(ev.studioSlug)} disabled={!ev.studioSlug} style={{ background: 'rgba(212,175,55,0.08)', border: '1px solid rgba(212,175,55,0.3)', color: '#e8c96a', borderRadius: '20px', padding: '4px 10px', fontSize: '11px', fontWeight: 'bold', cursor: ev.studioSlug ? 'pointer' : 'default', marginBottom: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                    📸 Covered by {ev.studioName} ↗
+                                                </button>
+                                            )}
+
+                                            {/* Stats + blurred preview strip */}
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                                <div style={{ display: 'flex', gap: '10px', fontSize: '11px', color: '#ccc', fontWeight: 'bold' }}>
+                                                    {(ev.photoCount || 0) > 0 && <span>🖼️ {ev.photoCount} Photos Live</span>}
+                                                    {(ev.guestCount || 0) > 0 && <span>👥 {ev.guestCount} Guests Joined</span>}
+                                                </div>
+                                                {thumbs.length > 0 && (
+                                                    <div style={{ display: 'flex', alignItems: 'center' }}>
+                                                        {thumbs.map((t, i) => (
+                                                            <img key={i} src={t} alt="" className="live-thumb" style={{ marginLeft: i === 0 ? 0 : '-10px' }} />
+                                                        ))}
+                                                        {extraPhotos > 0 && (
+                                                            <span style={{ marginLeft: '4px', background: 'rgba(212,175,55,0.2)', border: '1px solid rgba(212,175,55,0.4)', color: '#d4af37', borderRadius: '12px', padding: '2px 7px', fontSize: '10px', fontWeight: 'bold' }}>+{extraPhotos}</span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Dual action buttons */}
+                                            <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                                                <button onClick={() => { setShowLiveEventsModal(false); openFaceScanModal(ev.sessionId); }} style={{ flex: 1, padding: '11px 8px', background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '10px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                                    🎭 Find My Photos
+                                                </button>
                                                 {hasCoords && (
-                                                    <a href={`https://www.google.com/maps/dir/?api=1&destination=${Number(ev.latitude)},${Number(ev.longitude)}`} target="_blank" rel="noopener noreferrer" className="live-event-directions-btn" style={{ display: 'inline-block', padding: '8px 14px', background: 'linear-gradient(135deg, #F59E0B, #D97706)', color: '#fff', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', textDecoration: 'none', transition: 'all 0.25s ease', whiteSpace: 'nowrap' }}>
-                                                        Directions ↗
+                                                    <a href={`https://www.google.com/maps/dir/?api=1&destination=${Number(ev.latitude)},${Number(ev.longitude)}`} target="_blank" rel="noopener noreferrer" className="live-event-directions-btn" style={{ display: 'inline-flex', alignItems: 'center', padding: '11px 14px', background: 'transparent', color: '#d4af37', border: '1px solid rgba(212,175,55,0.4)', borderRadius: '10px', fontSize: '12px', fontWeight: 'bold', textDecoration: 'none', transition: 'all 0.25s ease', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                                                        🧭 Directions
                                                     </a>
                                                 )}
                                             </div>
