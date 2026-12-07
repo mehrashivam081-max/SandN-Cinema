@@ -5,6 +5,7 @@ import axios from 'axios';
 // Dev (localhost:5173) uses the Vite proxy -> localhost:5000; production uses the live Render backend
 const API_BASE = import.meta.env.DEV ? '/api/auth' : import.meta.env.VITE_API_BASE;
 const SERVER_URL = import.meta.env.VITE_SERVER_URL;
+const API_ORIGIN = import.meta.env.PROD ? (SERVER_URL || '').replace(/\/+$/, '') : '';
 
 const safeText = (v) => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : ''));
 
@@ -68,6 +69,7 @@ const StudioPage = () => {
     const [posts, setPosts] = useState([]);
     const [previewMedia, setPreviewMedia] = useState(null);
     const [lightboxIndex, setLightboxIndex] = useState(null);
+    const [studioEvents, setStudioEvents] = useState([]);
 
     const pp = studioData ? cleanPublicProfile(studioData.publicProfile) : null;
     const portfolio = pp ? pp.portfolioImages : [];
@@ -84,6 +86,17 @@ const StudioPage = () => {
                 if (data.success) {
                     setStudioData(data.studio);
                     setPosts(Array.isArray(data.posts) ? data.posts : []);
+                    // Fetch public live events and keep only this studio's
+                    try {
+                        const evRes = await axios.get(`${API_ORIGIN}/api/qr-session/live-events`);
+                        const slug = encodeURIComponent(safeText(data.studio.studioName).trim().replace(/\s+/g, '-'));
+                        const name = safeText(data.studio.studioName).trim().toLowerCase();
+                        const mine = (evRes.data?.events || []).filter(ev =>
+                            (ev.studioSlug && ev.studioSlug === slug) ||
+                            (ev.studioName && ev.studioName.trim().toLowerCase() === name)
+                        );
+                        setStudioEvents(mine);
+                    } catch (e) { setStudioEvents([]); }
                 } else {
                     setNotFound(true);
                 }
@@ -141,6 +154,14 @@ const StudioPage = () => {
 
     return (
         <div style={{ background: '#0a0a0a', minHeight: '100vh', color: '#fff', paddingBottom: '60px' }}>
+            {/* FLOATING BACK BUTTON (Black & Gold) */}
+            <button
+                onClick={() => { if (window.history.length > 1) navigate(-1); else navigate('/'); }}
+                style={{ position: 'fixed', top: '14px', left: '14px', zIndex: 100, display: 'flex', alignItems: 'center', gap: '6px', background: 'rgba(13,13,16,0.85)', backdropFilter: 'blur(8px)', border: '1px solid rgba(212,175,55,0.4)', color: '#d4af37', borderRadius: '30px', padding: '8px 16px', fontSize: '13px', fontWeight: 'bold', cursor: 'pointer', boxShadow: '0 4px 14px rgba(0,0,0,0.5)' }}
+            >
+                ← Back
+            </button>
+
             {/* HERO */}
             <div style={{ position: 'relative', minHeight: '420px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '60px 20px 46px', overflow: 'hidden' }}>
                 {pp.coverImage ? (
@@ -222,28 +243,53 @@ const StudioPage = () => {
                     </div>
                 )}
 
-                {/* RECENT ACTIVITY */}
-                {pp.visibility.showActivity && (
+                {/* LIVE EVENTS BY THIS STUDIO (real data only) */}
+                {studioEvents.length > 0 && (
+                    <div>
+                        <SectionTitle>Live Events</SectionTitle>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                            {studioEvents.map(ev => {
+                                const fmt = (d) => d ? new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+                                const sT = fmt(ev.startTime), eT = fmt(ev.endTime);
+                                const schedule = (!ev.startTime && !ev.endTime) || (sT && sT === eT) ? 'Live Today' : [sT, eT].filter(Boolean).join(' – ');
+                                return (
+                                    <div key={ev.sessionId} style={{ ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                        <div style={{ minWidth: 0 }}>
+                                            <p style={{ margin: '0 0 4px', color: '#fff', fontWeight: 'bold', fontSize: '15px' }}>🎭 {safeText(ev.title)}</p>
+                                            <p style={{ margin: '0 0 2px', color: '#bbb', fontSize: '12px' }}>{safeText(ev.venueName) ? `📍 ${safeText(ev.venueName)}` : ''}</p>
+                                            <p style={{ margin: 0, color: '#d4af37', fontSize: '11px', fontWeight: 'bold' }}>{schedule}</p>
+                                        </div>
+                                        <button
+                                            onClick={() => { window.location.hash = `#/?scan=${encodeURIComponent(ev.sessionId)}`; }}
+                                            style={{ background: 'linear-gradient(135deg, #d4af37, #b8912f)', color: '#0d0d10', border: 'none', borderRadius: '10px', padding: '10px 18px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+                                        >
+                                            🎭 Find My Photos
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {/* RECENT ACTIVITY (real posts only — hidden when empty) */}
+                {pp.visibility.showActivity && posts.length > 0 && (
                     <div>
                         <SectionTitle>Recent Activity</SectionTitle>
-                        {posts.length > 0 ? (
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
-                                {posts.map((post, idx) => (
-                                    <div key={post._id || idx} onClick={() => setPreviewMedia(post)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.15)', background: '#111' }}>
-                                        {post.fileType === 'video' ? (
-                                            <>
-                                                <video src={getCleanUrl(post.file)} muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
-                                                <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px' }}>▶️</div>
-                                            </>
-                                        ) : (
-                                            <img src={getCleanUrl(post.file)} alt={safeText(post.description) || 'Post'} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        ) : (
-                            <p style={{ textAlign: 'center', color: '#666', fontSize: '14px', margin: 0 }}>No recent activity yet — check back soon.</p>
-                        )}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px' }}>
+                            {posts.map((post, idx) => (
+                                <div key={post._id || idx} onClick={() => setPreviewMedia(post)} style={{ position: 'relative', paddingTop: '100%', borderRadius: '14px', overflow: 'hidden', cursor: 'pointer', border: '1px solid rgba(255,215,0,0.15)', background: '#111' }}>
+                                    {post.fileType === 'video' ? (
+                                        <>
+                                            <video src={getCleanUrl(post.file)} muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.85 }} />
+                                            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px' }}>▶️</div>
+                                        </>
+                                    ) : (
+                                        <img src={getCleanUrl(post.file)} alt={safeText(post.description) || 'Post'} loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
+                                    )}
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 )}
 

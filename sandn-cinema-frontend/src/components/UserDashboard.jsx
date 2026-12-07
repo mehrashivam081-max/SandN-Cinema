@@ -646,7 +646,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         const s = ev.startTime ? new Date(ev.startTime) : null;
         const e = ev.endTime ? new Date(ev.endTime) : null;
         if (!s && !e) return 'Live Today';
-        if (s && e && s.getTime() === e.getTime()) return 'Live Today';
+        if (s && e && formatEventTime(s) === formatEventTime(e)) return 'Live Today';
         const dayLabel = (d) => {
             const today = new Date();
             const sameDay = d.toDateString() === today.toDateString();
@@ -661,7 +661,8 @@ const UserDashboard = ({ user, userData, onLogout }) => {
 
     const openStudioMiniSite = (slug) => {
         if (!slug) return;
-        window.open(`${window.location.origin}${window.location.pathname}#/studio/${slug}`, '_blank', 'noopener,noreferrer');
+        // HashRouter: navigate inside the same app/window (PWA-safe, keeps back button working)
+        window.location.hash = `#/studio/${slug}`;
     };
 
     useEffect(() => {
@@ -678,6 +679,19 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             );
         }
         return () => { cancelled = true; };
+    }, []);
+
+    // 🔗 Deep link: #/?scan=<sessionId> (from Studio Mini-Website "Find My Photos") → open session-locked Face Scan
+    useEffect(() => {
+        try {
+            const m = (window.location.hash || '').match(/[?&]scan=([^&]+)/);
+            if (m && m[1]) {
+                const sid = decodeURIComponent(m[1]);
+                window.history.replaceState(null, '', window.location.pathname + window.location.search + '#/');
+                openFaceScanModal(sid);
+            }
+        } catch (e) { /* ignore */ }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // 🔔 WEB PUSH NOTIFICATIONS (Event QR guests)
