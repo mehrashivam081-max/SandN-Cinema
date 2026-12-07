@@ -6145,8 +6145,13 @@ app.post('/api/qr-session/:sessionId/save-to-folder', authenticateToken, async (
             savedUrls.push(url);
         }
 
-        account.uploadedData = data;
-        await account.save({ strict: false });
+        // Persist via updateOne $set — uploadedData is a Mixed field and Mongoose
+        // does not reliably track nested mutations on document.save()
+        await User.updateOne(
+            { _id: account._id },
+            { $set: { uploadedData: data } },
+            { strict: false }
+        );
 
         res.json({ success: true, folderName, savedCount: savedUrls.length, savedUrls });
     } catch (error) {
@@ -6175,6 +6180,12 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
         if (!account) { account = await Admin.findOne(accountQuery).lean(); AccountModel = Admin; }
         if (!account) return res.json({ success: false, message: 'User account not found' });
 
+        // Owner Dashboard "Default Pricing" is the source of truth for Snevio Photography
+        const platformSettings = await PlatformSetting.findOne({ settingId: 'GLOBAL' }).lean().catch(() => null);
+        const dp = platformSettings && platformSettings.defaultPricing ? platformSettings.defaultPricing : {};
+        const imgCost = (typeof dp.imageCost === 'number' && dp.imageCost >= 0) ? dp.imageCost : 5;
+        const vidCost = (typeof dp.videoCost === 'number' && dp.videoCost >= 0) ? dp.videoCost : 10;
+
         let data = account.uploadedData;
         if (!Array.isArray(data)) data = (data && typeof data === 'object') ? Object.values(data) : [];
         if (!Array.isArray(data)) data = [];
@@ -6194,16 +6205,19 @@ app.post('/api/save-to-my-folder', authenticateToken, async (req, res) => {
                 isDefault: isDefaultTarget,
                 downloadLimit: 0,
                 downloadCount: 0,
-                imageCost: 5,
-                videoCost: 10,
+                imageCost: isDefaultTarget ? imgCost : 5,
+                videoCost: isDefaultTarget ? vidCost : 10,
                 unlockValidity: '24 Hours',
                 uploaderName: 'Snevio',
                 uploaderRole: 'Snevio Official'
             };
             data.push(folder);
         } else if (isDefaultTarget) {
-            // Normalize legacy name and make sure the default folder is never expired/locked
+            // Normalize legacy name, keep unlock costs synced with Owner Dashboard pricing,
+            // and make sure the default folder is never expired/locked
             folder.folderName = targetFolderName;
+            folder.imageCost = imgCost;
+            folder.videoCost = vidCost;
             delete folder.expiryDate;
             delete folder.expiresAt;
             folder.isLocked = false;

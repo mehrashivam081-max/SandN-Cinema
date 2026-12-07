@@ -554,6 +554,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     const [showWalletModal, setShowWalletModal] = useState(false);
     const [walletTab, setWalletTab] = useState('BUY'); // 'BUY' or 'FREE'
     const [coinPackages, setCoinPackages] = useState([]);
+    const [platformPricing, setPlatformPricing] = useState({ imageCost: 5, videoCost: 10 }); // 👑 Owner Dashboard Default Pricing
     const [miniEvents, setMiniEvents] = useState([]);
     const [tutorials, setTutorials] = useState([]); // 👈 NAYA: Dynamic Video Guides ke liye
 
@@ -883,6 +884,18 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                         setMiniEvents(platformRes.data.data.miniEvents || []);
                         setTutorials(platformRes.data.data.tutorials || []);
                         setUserSubPlans(platformRes.data.data.userSubPlans || []); // 👑 NAYA: Subscription Plans Fetch karega
+                        const dp = platformRes.data.data.defaultPricing || {};
+                        const pricing = {
+                            imageCost: (typeof dp.imageCost === 'number' && dp.imageCost >= 0) ? dp.imageCost : 5,
+                            videoCost: (typeof dp.videoCost === 'number' && dp.videoCost >= 0) ? dp.videoCost : 10
+                        };
+                        setPlatformPricing(pricing);
+                        // Sync Snevio Photography unlock costs with Owner Dashboard pricing
+                        setFolders(prev => prev.map(f =>
+                            (f.folderName === 'Snevio Photography' || (f.folderName || '').trim().toLowerCase() === 'snevio photography')
+                                ? { ...f, folderName: 'Snevio Photography', imageCost: pricing.imageCost, videoCost: pricing.videoCost }
+                                : f
+                        ));
                     }
                 }
 
@@ -1149,12 +1162,19 @@ const UserDashboard = ({ user, userData, onLogout }) => {
         const timeDiff = new Date(latestExpiryEntry.expiry) - new Date();
         if (timeDiff <= 0) return null;
 
-        const hours = Math.floor(timeDiff / (1000 * 60 * 60));
+        const days = Math.floor(timeDiff / (1000 * 60 * 60 * 24));
+        const hours = Math.floor((timeDiff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
         const minutes = Math.floor((timeDiff % (1000 * 60 * 60)) / (1000 * 60));
-        
+
+        if (days >= 365) {
+            const years = Math.floor(days / 365);
+            return `⏳ Valid for ${years} Year${years > 1 ? 's' : ''} left`;
+        }
+        if (days >= 1) return `⏳ ${days}d ${hours}h left`;
+
         const hDisp = hours < 10 ? `0${hours}` : hours;
         const mDisp = minutes < 10 ? `0${minutes}` : minutes;
-        
+
         return `⏳ Locks in ${hDisp}h ${mDisp}m`;
     };
 
@@ -1236,7 +1256,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
     // 🧠 SMART PRICING LOGIC (VIP & PREMIUM)
     const calculateItemCost = (filePath) => {
         if (!activeFolder) return 0;
-        let baseCost = isVideo(filePath) ? (activeFolder.videoCost || 10) : (activeFolder.imageCost || 5);
+        let baseCost = isVideo(filePath) ? (activeFolder.videoCost ?? platformPricing.videoCost) : (activeFolder.imageCost ?? platformPricing.imageCost);
         
         if (activeSubscription?.type === 'VIP') return 0; // VIP is 100% Free
         if (activeSubscription?.type === 'PREMIUM') return Math.ceil(baseCost / 2); // Premium is 50% OFF
@@ -3439,14 +3459,14 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                     )}
 
                     {/* ✅ MULTI-SELECT & FILTER BAR */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-                        <div className="filter-group-vip" style={{margin: 0}}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'nowrap', gap: '8px' }}>
+                        <div className="filter-group-vip" style={{margin: 0, flex: '1 1 auto', minWidth: 0}}>
                             <button className={`filter-btn-vip ${mediaFilter === 'ALL' ? 'active' : ''}`} onClick={() => setMediaFilter('ALL')}>All</button>
                             <button className={`filter-btn-vip ${mediaFilter === 'PHOTOS' ? 'active' : ''}`} onClick={() => setMediaFilter('PHOTOS')}>Photos</button>
                             <button className={`filter-btn-vip ${mediaFilter === 'VIDEOS' ? 'active' : ''}`} onClick={() => setMediaFilter('VIDEOS')}>Videos</button>
                         </div>
-                        <button onClick={() => { setIsSelectionMode(!isSelectionMode); setSelectedMediaFiles([]); }} style={{ background: isSelectionMode ? '#e74c3c' : 'transparent', color: isSelectionMode ? '#fff' : '#3498db', border: `1px solid ${isSelectionMode ? '#e74c3c' : '#3498db'}`, padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px' }}>
-                            {isSelectionMode ? 'Cancel Select' : '☑️ Multi-Select'}
+                        <button onClick={() => { setIsSelectionMode(!isSelectionMode); setSelectedMediaFiles([]); }} style={{ background: isSelectionMode ? '#e74c3c' : 'transparent', color: isSelectionMode ? '#fff' : '#3498db', border: `1px solid ${isSelectionMode ? '#e74c3c' : '#3498db'}`, padding: '8px 10px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '11px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {isSelectionMode ? 'Cancel' : '☑️ Select'}
                         </button>
                     </div>
 
@@ -4321,7 +4341,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
                                 <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 25px 0', color: '#9ca3af', fontSize: '14px', display: 'flex', flexDirection: 'column', gap: '12px', flex: 1 }}>
                                     <li style={{display: 'flex', gap:'8px'}}>❌ <span>Watch Ads to Earn Coins</span></li>
                                     <li style={{display: 'flex', gap:'8px'}}>❌ <span>Media locks after 24 Hours</span></li>
-                                    <li style={{display: 'flex', gap:'8px'}}>❌ <span>Costs {activeFolder?.imageCost || 5} Coins per Photo</span></li>
+                                    <li style={{display: 'flex', gap:'8px'}}>❌ <span>Costs {activeFolder?.imageCost ?? platformPricing.imageCost} Coins per Photo</span></li>
                                     <li style={{display: 'flex', gap:'8px'}}>❌ <span>Needs 50 Coins for Emergency</span></li>
                                     <li style={{display: 'flex', gap:'8px'}}>❌ <span>10 Coins / Family Invite</span></li>
                                 </ul>
