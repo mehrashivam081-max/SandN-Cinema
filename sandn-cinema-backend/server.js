@@ -263,6 +263,40 @@ const sendBrevoEmail = async (toEmail, subject, htmlContent) => {
 };
 
 // ==========================================
+// 👑 SNEVIO BLACK & GOLD EMAIL TEMPLATE
+// ==========================================
+const renderSnevioEmail = ({ badge = 'SNEVIO', title = '', bodyHtml = '', ctaText = '', ctaUrl = '', footerNote = '' }) => `
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="margin:0;padding:0;background-color:#0B0B0E;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#0B0B0E;padding:28px 12px;">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#121216;border:1px solid rgba(212,175,55,0.35);border-radius:16px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;">
+    <tr><td align="center" style="padding:30px 32px 6px;">
+        <div style="display:inline-block;border:1px solid rgba(212,175,55,0.55);border-radius:999px;padding:6px 20px;color:#D4AF37;font-size:11px;letter-spacing:3px;font-weight:bold;background-color:rgba(212,175,55,0.08);">${badge}</div>
+    </td></tr>
+    <tr><td align="center" style="padding:10px 32px 4px;color:#ffffff;font-size:24px;font-weight:bold;line-height:1.3;">${title}</td></tr>
+    <tr><td style="padding:16px 36px 10px;color:#c9c9d1;font-size:15px;line-height:1.75;">${bodyHtml}</td></tr>
+    ${ctaText && ctaUrl ? `<tr><td align="center" style="padding:16px 32px 30px;"><a href="${ctaUrl}" style="background:linear-gradient(135deg,#D4AF37,#b8912f);color:#0B0B0E;padding:13px 36px;border-radius:10px;text-decoration:none;font-weight:bold;font-size:15px;display:inline-block;box-shadow:0 4px 14px rgba(212,175,55,0.35);">${ctaText}</a></td></tr>` : '<tr><td style="padding:0 32px 24px;"></td></tr>'}
+    <tr><td align="center" style="padding:16px 32px;border-top:1px solid rgba(212,175,55,0.2);color:#8a8a95;font-size:12px;line-height:1.7;">${footerNote ? footerNote + '<br/>' : ''}Powered by <span style="color:#D4AF37;font-weight:bold;">SNEVIO</span> • Black &amp; Gold VIP<br/>© ${new Date().getFullYear()} Snevio. All rights reserved.</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+
+// Convenience wrapper: send a Black & Gold branded email
+const snevioEmail = (toEmail, subject, opts) => sendBrevoEmail(toEmail, subject, renderSnevioEmail(opts));
+
+// Gold-bordered monospace OTP box used inside email bodyHtml
+const otpBoxHtml = (otp) => `
+<div style="background-color:#0B0B0E;border:1px dashed rgba(212,175,55,0.6);border-radius:12px;padding:20px;margin:20px 0;text-align:center;">
+    <span style="font-family:'Courier New',Courier,monospace;font-size:36px;letter-spacing:8px;color:#D4AF37;font-weight:bold;">${otp}</span>
+</div>`;
+
+// Small gold-accented detail box for email bodyHtml
+const goldInfoBoxHtml = (innerHtml) => `
+<div style="background-color:#0B0B0E;border:1px solid rgba(212,175,55,0.3);border-left:4px solid #D4AF37;border-radius:8px;padding:15px 18px;margin:18px 0;color:#e8e8ee;font-size:14px;line-height:1.7;">${innerHtml}</div>`;
+
+// ==========================================
 // 🎯 QR SESSION NOTIFY HELPER (In-App + Socket + Email)
 // ==========================================
 const notifyQrSessionUser = async (session, user, title, message) => {
@@ -288,15 +322,21 @@ const notifyQrSessionUser = async (session, user, title, message) => {
     // 3. Brevo Email (skip dummy accounts)
     if (user.email && !user.email.includes('dummy_')) {
         try {
-            await sendBrevoEmail(
+            await snevioEmail(
                 user.email,
-                title,
-                `<div style="font-family: Arial, sans-serif; padding: 20px; background: #f9f9f9; border-radius: 10px;">
-                    <h2 style="color: #2b5876;">Hello ${user.name || 'Guest'},</h2>
-                    <p style="color: #444; font-size: 15px;">${message}</p>
-                    <p style="color: #444; font-size: 15px;">Open Snevio, scan your face, and view &amp; download your event photos.</p>
-                    <p style="color: #777; font-size: 12px; border-top: 1px solid #ddd; padding-top: 10px;">Best Regards,<br/>Team Snevio</p>
-                </div>`
+                `✨ ${title} — ${session.title}`,
+                {
+                    badge: 'EVENT UPDATE',
+                    title: title.replace(/^[^\p{L}\p{N}]+/u, '').trim() || 'Snevio Update',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${user.name || 'Guest'}</strong>,</p>
+                        <p style="color:#c9c9d1;">${message}</p>
+                        ${goldInfoBoxHtml(`<strong>Event:</strong> ${session.title}<br/><strong>Venue:</strong> ${session.venue || session.location || 'TBA'}`)}
+                        <p style="color:#c9c9d1;">Open Snevio, scan your face, and view &amp; download your event photos — your memories deserve the VIP treatment.</p>`,
+                    ctaText: '✨ Open Snevio & Claim Photos →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'This is an automated event notification from Snevio.'
+                }
             );
         } catch (emailErr) {
             console.log(`❌ QR Email failed for ${user.email}. It's okay, app won't crash.`);
@@ -363,19 +403,20 @@ const sendUploadNotification = async (mobile, email, name) => {
     // 📩 TRY EMAIL FIRST (Crash Proof & With Professional Button)
     if (email && !email.includes('dummy_')) {
         try {
-            await sendBrevoEmail(
-                email, 
-                "Data Uploaded - Snevio Studio Cloud", 
-                `<div style="font-family: Arial, sans-serif; padding: 20px; background: #f9f9f9; border-radius: 10px;">
-                    <h2 style="color: #2b5876;">Hello ${name},</h2>
-                    <p style="color: #444; font-size: 15px;">New event media has been successfully uploaded to your account on <strong>Snevio</strong>.</p>
-                    <p style="color: #444; font-size: 15px;">Login to your cloud dashboard to view and manage your memories securely.</p>
-                    <br/>
-                    <div style="text-align: center; margin-top: 15px; margin-bottom: 25px;">
-                        <a href="${WEBSITE_URL}" style="background-color: #3498db; color: #ffffff; padding: 12px 25px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">Access Snevio Cloud</a>
-                    </div>
-                    <p style="color: #777; font-size: 12px; border-top: 1px solid #ddd; padding-top: 10px;">Best Regards,<br/>Team Snevio</p>
-                </div>`
+            await snevioEmail(
+                email,
+                "📸 New Event Media Uploaded — Snevio Cloud",
+                {
+                    badge: 'STUDIO CLOUD',
+                    title: 'Your memories are securely stored',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${name}</strong>,</p>
+                        <p style="color:#c9c9d1;">New event media has been successfully uploaded to your Snevio Cloud account and stored on our permanent Black &amp; Gold storage network.</p>
+                        <p style="color:#c9c9d1;">Log in to your dashboard to view, organise, and share your memories — they are safe and never expire.</p>`,
+                    ctaText: '🔐 Access Snevio Cloud →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Your files are backed up on permanent cloud storage.'
+                }
             );
             console.log(`✅ Email Notification Sent to ${email}`);
         } catch (emailErr) {
@@ -523,18 +564,21 @@ app.post('/api/auth/check-send-otp', async (req, res) => {
                 return res.json({ success: false, message: "Email ID is not attached to this account. Please select SMS or WhatsApp to get OTP." });
             }
             try {
-                await sendBrevoEmail(
+                await snevioEmail(
                     targetEmail,
-                    "Login Verification - Snevio",
-                    `<div style="font-family: Arial, sans-serif; padding: 20px; background: #fdfdfd; border: 1px solid #ddd; border-radius: 8px; text-align: center;">
-                        <h2 style="color: #2b5876;">Login Verification</h2>
-                        <p style="color: #555;">Your Security OTP is:</p>
-                        <h1 style="color: #e74c3c; font-size: 36px; letter-spacing: 4px; margin: 10px 0;">${randomOTP}</h1>
-                        <p style="color: #777; font-size: 12px;">Do not share this with anyone.</p>
-                        <div style="margin-top: 25px;">
-                            <a href="${WEBSITE_URL}" style="background-color: #2ecc71; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold;">Return to Platform</a>
-                        </div>
-                    </div>`
+                    "🔐 Your Snevio Login OTP",
+                    {
+                        badge: 'SECURITY VERIFICATION',
+                        title: 'Verify it\u2019s you',
+                        bodyHtml: `
+                            <p style="color:#e8e8ee;">Hello,</p>
+                            <p style="color:#c9c9d1;">Use the one-time password below to sign in to your Snevio account:</p>
+                            ${otpBoxHtml(randomOTP)}
+                            <p style="color:#8a8a95;font-size:13px;">This code is valid for a limited time only. Never share it with anyone — Snevio staff will never ask for it.</p>`,
+                        ctaText: 'Open Snevio →',
+                        ctaUrl: WEBSITE_URL,
+                        footerNote: 'If you did not request this OTP, you can safely ignore this email.'
+                    }
                 );
                 return res.json({ success: true, message: "OTP Sent successfully via Email!" });
             } catch (emailErr) { 
@@ -585,15 +629,20 @@ app.post('/api/auth/send-signup-otp', async (req, res) => {
 
         if (sendVia === 'email' && email) {
             try {
-                await sendBrevoEmail(
+                await snevioEmail(
                     email,
-                    "Verify Registration - Snevio",
-                    `<div style="font-family: Arial, sans-serif; padding: 20px; text-align: center; border: 1px solid #eee; border-radius: 8px;">
-                        <h2 style="color: #2b5876;">Welcome to Snevio!</h2>
-                        <p style="color: #555;">Use the Verification Code below to create your account.</p>
-                        <h1 style="color: #3498db; letter-spacing: 5px; margin: 20px 0;">${randomOTP}</h1>
-                        <a href="${WEBSITE_URL}" style="background-color: #34495e; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block; margin-top: 15px;">Go to Website</a>
-                    </div>`
+                    "✨ Verify Your Snevio Registration",
+                    {
+                        badge: 'WELCOME TO SNEVIO',
+                        title: 'One step away from the VIP experience',
+                        bodyHtml: `
+                            <p style="color:#e8e8ee;">Welcome aboard! Enter the verification code below to create your Snevio account:</p>
+                            ${otpBoxHtml(randomOTP)}
+                            <p style="color:#8a8a95;font-size:13px;">This code is valid for a limited time. If you didn\u2019t sign up, simply ignore this email.</p>`,
+                        ctaText: 'Go to Snevio →',
+                        ctaUrl: WEBSITE_URL,
+                        footerNote: 'Your account unlocks Face Scan, event photos & premium media.'
+                    }
                 );
                 return res.json({ success: true, message: "OTP Sent to your Email." });
             } catch (emailErr) { 
@@ -1131,6 +1180,92 @@ app.post('/api/auth/update-cloud-routing', authenticateToken, async (req, res) =
 });
 
 // 🧠 SMART STORAGE AUTO-ROUTER LOGIC (Admin Priority & Project Aware)
+// 🔥 EMERGENCY AWS S3 FALLBACK: used ONLY when no StorageConfig exists at all,
+// or when the Admin-selected cloud throws at upload time. Never overrides admin routing.
+const getEmergencyS3Cloud = async () => {
+    const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+    const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+    if (!accessKeyId || !secretAccessKey) return null;
+    try {
+        let bucketName = process.env.AWS_S3_BUCKET || null;
+        let region = process.env.AWS_REGION || 'us-east-1';
+        if (!bucketName) {
+            const existing = await StorageConfig.findOne({ provider: { $in: ['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'] } }).sort({ createdAt: -1 });
+            if (existing && existing.credentials && existing.credentials.bucketName) {
+                bucketName = existing.credentials.bucketName;
+                region = existing.credentials.region || region;
+            }
+        }
+        if (!bucketName) return null;
+        // Lightweight cloud-like object — .save() is a no-op so usage counters stay untouched
+        return {
+            provider: 'AWS_S3',
+            nickname: 'AWS S3 Emergency Fallback',
+            credentials: { apiKey: accessKeyId, apiSecret: secretAccessKey, region, bucketName },
+            usedStorageGB: 0,
+            maxLimitGB: 1000,
+            save: async () => {}
+        };
+    } catch (e) {
+        console.error('getEmergencyS3Cloud failed:', e.message);
+        return null;
+    }
+};
+
+// Throttled admin alert (max once per hour) when the S3 fallback kicks in
+let lastCloudFallbackAlertAt = 0;
+const alertAdminCloudFallback = async (reason, failedCloudName) => {
+    const now = Date.now();
+    if (now - lastCloudFallbackAlertAt < 60 * 60 * 1000) return;
+    lastCloudFallbackAlertAt = now;
+    try {
+        const adminEmail = process.env.ADMIN_EMAIL || process.env.EMAIL_USER;
+        if (!adminEmail) return;
+        await snevioEmail(adminEmail, '⚠️ Storage Fallback Activated — AWS S3', {
+            badge: 'STORAGE ALERT',
+            title: 'Emergency S3 fallback in use',
+            bodyHtml: `
+                <p style="color:#e8e8ee;">An upload could not be stored on the configured cloud and was automatically routed to the <strong style="color:#D4AF37;">AWS S3 emergency fallback</strong>.</p>
+                ${goldInfoBoxHtml(`
+                    <strong>Failed Cloud:</strong> ${failedCloudName || 'Unknown'}<br/>
+                    <strong>Reason:</strong> ${String(reason || 'Unknown error').slice(0, 300)}<br/>
+                    <strong>Fallback:</strong> AWS S3 (${process.env.AWS_S3_BUCKET || 'bucket from existing S3 config'})
+                `)}
+                <p style="color:#c9c9d1;">Please check your StorageConfig settings in the Super Admin dashboard — this alert is throttled to once per hour.</p>`,
+            ctaText: '🛠️ Open Admin Dashboard →',
+            ctaUrl: WEBSITE_URL,
+            footerNote: 'Automated storage alert from Snevio backend.'
+        });
+    } catch (e) {
+        console.log('Cloud fallback admin alert failed:', e.message);
+    }
+};
+
+// 🛡️ PROTECTED MEDIA URLS: URLs that must NEVER be deleted from cloud storage —
+// anything a user has unlocked (wallet.unlockedFiles) or saved into any of their
+// folders (uploadedData, incl. "Snevio Photography" / "Snevio Exclusive Events").
+const getProtectedMediaUrls = async () => {
+    const protectedUrls = new Set();
+    const addUrl = (u) => { if (u && typeof u === 'string') protectedUrls.add(u); };
+    const collect = (wallet) => {
+        (wallet?.unlockedFiles || []).forEach(f => addUrl(typeof f === 'string' ? f : f?.fileUrl));
+    };
+    const collectFolders = (uploadedData) => {
+        (Array.isArray(uploadedData) ? uploadedData : []).forEach(folder => {
+            (folder?.files || []).forEach(item => addUrl(typeof item === 'string' ? item : (item?.url || item?.fileUrl)));
+        });
+    };
+    for (const Model of [User, Studio, Admin]) {
+        try {
+            const docs = await Model.find({}, 'wallet.unlockedFiles uploadedData').lean();
+            docs.forEach(d => { collect(d.wallet); collectFolders(d.uploadedData); });
+        } catch (e) {
+            console.log(`⚠️ Protected URL scan skipped ${Model.modelName}:`, e.message);
+        }
+    }
+    return protectedUrls;
+};
+
 const getOrUpdateActiveStorage = async (fileSizeGB = 0.05, userMobile = null, userRole = null, projectId = null, overrideCloudId = null) => {
     try {
         let activeStorage = null;
@@ -1189,7 +1324,17 @@ const getOrUpdateActiveStorage = async (fileSizeGB = 0.05, userMobile = null, us
                 { isActive: true },
                 { new: true, sort: { createdAt: 1 } }
             );
-            if (!activeStorage) throw new Error("🚨 CRITICAL: No storage accounts have free space!");
+        }
+
+        // 5. 🚨 EMERGENCY FALLBACK: AWS S3 — only when NO usable StorageConfig exists at all
+        if (!activeStorage) {
+            const s3Fallback = await getEmergencyS3Cloud();
+            if (s3Fallback) {
+                console.warn('⚠️ No active StorageConfig found — routing upload to AWS S3 emergency fallback.');
+                await alertAdminCloudFallback('No usable StorageConfig in database', 'None configured');
+                return s3Fallback;
+            }
+            throw new Error("🚨 CRITICAL: No storage accounts have free space and AWS S3 fallback is not configured!");
         }
 
         return activeStorage;
@@ -1420,8 +1565,8 @@ app.post('/api/auth/generate-upload-signature', authenticateToken, async (req, r
             const fileKey = `${cloudFolder}/${Date.now()}_${cleanFileName}`;
             
             // Generate a 1-Hour Valid URL for Frontend to push file directly
-            const signedUrl = await s3.getSignedUrlPromise('putObject', { 
-                Bucket: activeCloud.credentials.bucketName, Key: fileKey, Expires: 3600, ContentType: fileType || 'application/octet-stream', ACL: 'public-read' 
+            const signedUrl = await s3.getSignedUrlPromise('putObject', {
+                Bucket: activeCloud.credentials.bucketName, Key: fileKey, Expires: 3600, ContentType: fileType || 'application/octet-stream', CacheControl: 'public, max-age=31536000, immutable', ACL: 'public-read'
             });
             
             return res.json({ 
@@ -1489,7 +1634,16 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
         }
 
         // 🔥 THE FIX 2: Single clean call to active cloud router (with Override)
-        const activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user?.mobile, req.user?.role, projectId, overrideCloudId);
+        let activeCloud;
+        try {
+            activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user?.mobile, req.user?.role, projectId, overrideCloudId);
+        } catch (routeErr) {
+            // Router itself failed → last-resort AWS S3 emergency fallback
+            activeCloud = await getEmergencyS3Cloud();
+            if (!activeCloud) throw routeErr;
+            console.warn(`⚠️ Storage router failed (${routeErr.message}) — using AWS S3 emergency fallback.`);
+            await alertAdminCloudFallback(routeErr.message, 'Storage Router');
+        }
 
         // 🔥 BACKEND CRASH PROTECTOR: Agar cloud config nahi mili, toh crash hone se roko
         if (!activeCloud) {
@@ -1498,11 +1652,18 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
             return res.status(400).json({ success: false, message: "Storage Configuration missing! Make sure a Cloud is active." });
         }
 
-        // 🛑 THE FIX 3: IMGBB Video Crash Protector
+        // 🛑 THE FIX 3: IMGBB Video Crash Protector (with S3 fallback if configured)
         if (activeCloud.provider === 'IMGBB' && !isImage) {
-            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-            console.error("🚨 CRASH AVOIDED: IMGBB rejected a video upload.");
-            return res.status(400).json({ success: false, message: "IMGBB does not support videos. Please set Cloudinary or S3 as your active storage." });
+            const s3Fallback = await getEmergencyS3Cloud();
+            if (s3Fallback) {
+                console.warn('⚠️ IMGBB cannot store videos — rerouting to AWS S3 emergency fallback.');
+                await alertAdminCloudFallback('IMGBB does not support video files', `${activeCloud.nickname} (IMGBB)`);
+                activeCloud = s3Fallback;
+            } else {
+                if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+                console.error("🚨 CRASH AVOIDED: IMGBB rejected a video upload.");
+                return res.status(400).json({ success: false, message: "IMGBB does not support videos. Please set Cloudinary or S3 as your active storage." });
+            }
         }
 
         let uploadedUrl = '';
@@ -1562,60 +1723,87 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
                 .toBuffer();
         }
 
-        // 🚀 CLOUD UPLOAD LOGIC
-        if (activeCloud.provider === 'CLOUDINARY') {
-            cloudinary.config({ cloud_name: activeCloud.credentials.cloudName, api_key: activeCloud.credentials.apiKey, api_secret: activeCloud.credentials.apiSecret });
-            
-            const uploadToCloudinary = (fileLoc) => {
-                return new Promise((resolve, reject) => {
+        // 🚀 CLOUD UPLOAD LOGIC (retryable — falls back to AWS S3 on runtime failure)
+        const uploadViaCloud = async (cloud) => {
+            let upUrl = '';
+            let prevUrl = '';
+            if (cloud.provider === 'CLOUDINARY') {
+                cloudinary.config({ cloud_name: cloud.credentials.cloudName, api_key: cloud.credentials.apiKey, api_secret: cloud.credentials.apiSecret });
+                const uploadToCloudinary = (fileLoc) => new Promise((resolve, reject) => {
                     const stream = cloudinary.uploader.upload_stream(
-                        { resource_type: 'auto', chunk_size: 8000000 }, 
+                        { resource_type: 'auto', chunk_size: 8000000, folder: 'snevio/media' },
                         (error, result) => { if (result) resolve(result); else reject(error); }
                     );
                     fs.createReadStream(fileLoc).pipe(stream);
                 });
-            };
-
-            const result = await uploadToCloudinary(filePath);
-            uploadedUrl = result.secure_url;
-            
-            if (isImage && skipPreview !== 'true') {
-                const uploadIndex = uploadedUrl.indexOf('/upload/');
-                previewUrl = `${uploadedUrl.slice(0, uploadIndex + 8)}c_scale,w_800,q_auto/l_text:Arial_60_bold:SNEVIO PREVIEW,co_white,o_50,a_-30/${uploadedUrl.slice(uploadIndex + 8)}`;
-            } else {
-                previewUrl = uploadedUrl;
-            }
-        } else {
-            if (activeCloud.provider === 'IMGBB') {
-                // 🔥 MEMORY OPTIMIZATION FOR IMGBB (Prevents RAM Spikes)
-                const base64Data = fs.readFileSync(filePath, { encoding: 'base64' }); // Direct read as string
-                const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${activeCloud.credentials.apiKey}`, new URLSearchParams({ image: base64Data }));
-                uploadedUrl = imgbbRes.data.data.url;
-                
-                // Watermark logic
-                if (isImage && watermarkedBuffer) {
-                    const previewRes = await axios.post(`https://api.imgbb.com/1/upload?key=${activeCloud.credentials.apiKey}`, new URLSearchParams({ image: watermarkedBuffer.toString('base64') }));
-                    previewUrl = previewRes.data.data.url;
+                const result = await uploadToCloudinary(filePath);
+                upUrl = result.secure_url;
+                if (isImage && skipPreview !== 'true') {
+                    const uploadIndex = upUrl.indexOf('/upload/');
+                    prevUrl = `${upUrl.slice(0, uploadIndex + 8)}c_scale,w_800,q_auto/l_text:Arial_60_bold:SNEVIO PREVIEW,co_white,o_50,a_-30/${upUrl.slice(uploadIndex + 8)}`;
                 } else {
-                    previewUrl = uploadedUrl;
+                    prevUrl = upUrl;
                 }
-            } else if (activeCloud.provider === 'MEGA') {
+            } else if (cloud.provider === 'IMGBB') {
+                // 🔥 MEMORY OPTIMIZATION FOR IMGBB (Prevents RAM Spikes)
+                const base64Data = fs.readFileSync(filePath, { encoding: 'base64' });
+                const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${cloud.credentials.apiKey}`, new URLSearchParams({ image: base64Data }));
+                upUrl = imgbbRes.data.data.url;
+                if (isImage && watermarkedBuffer) {
+                    const previewRes = await axios.post(`https://api.imgbb.com/1/upload?key=${cloud.credentials.apiKey}`, new URLSearchParams({ image: watermarkedBuffer.toString('base64') }));
+                    prevUrl = previewRes.data.data.url;
+                } else {
+                    prevUrl = upUrl;
+                }
+            } else if (cloud.provider === 'MEGA') {
                 const originalBuffer = fs.readFileSync(filePath); // Only load buffer if it's MEGA
-                const megaStorage = await new Storage({ email: activeCloud.credentials.apiKey, password: activeCloud.credentials.apiSecret }).ready;
+                const megaStorage = await new Storage({ email: cloud.credentials.apiKey, password: cloud.credentials.apiSecret }).ready;
                 const megaFile = await megaStorage.upload(req.file.originalname, originalBuffer).complete;
-                uploadedUrl = await megaFile.link();
-                previewUrl = (isImage && watermarkedBuffer) ? await (await megaStorage.upload(`preview_${req.file.originalname}`, watermarkedBuffer).complete).link() : uploadedUrl;
-            } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(activeCloud.provider)) {
+                upUrl = await megaFile.link();
+                prevUrl = (isImage && watermarkedBuffer) ? await (await megaStorage.upload(`preview_${req.file.originalname}`, watermarkedBuffer).complete).link() : upUrl;
+            } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(cloud.provider)) {
                 const s3 = new AWS.S3({
-                    accessKeyId: activeCloud.credentials.apiKey, secretAccessKey: activeCloud.credentials.apiSecret, region: activeCloud.credentials.region || 'us-east-1',
-                    endpoint: activeCloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (activeCloud.provider === 'CLOUDFLARE_R2' ? activeCloud.credentials.cloudName : undefined)
+                    accessKeyId: cloud.credentials.apiKey, secretAccessKey: cloud.credentials.apiSecret, region: cloud.credentials.region || 'us-east-1',
+                    endpoint: cloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (cloud.provider === 'CLOUDFLARE_R2' ? cloud.credentials.cloudName : undefined)
                 });
-                
-                const originalParams = { Bucket: activeCloud.credentials.bucketName, Key: `snevio_vault/${Date.now()}_${req.file.originalname.replace(/\s+/g, '_')}`, Body: fs.createReadStream(filePath), ACL: 'public-read' };
-                uploadedUrl = (await s3.upload(originalParams).promise()).Location;
-                previewUrl = (isImage && watermarkedBuffer) ? (await s3.upload({ Bucket: activeCloud.credentials.bucketName, Key: `snevio_preview/${Date.now()}_prev_${req.file.originalname.replace(/\s+/g, '_')}`, Body: watermarkedBuffer, ACL: 'public-read', ContentType: 'image/jpeg' }).promise()).Location : uploadedUrl;
+                const contentType = req.file.mimetype || 'application/octet-stream';
+                const originalParams = {
+                    Bucket: cloud.credentials.bucketName,
+                    Key: `snevio/media/${Date.now()}_${req.file.originalname.replace(/\s+/g, '_')}`,
+                    Body: fs.createReadStream(filePath),
+                    ACL: 'public-read',
+                    ContentType: contentType,
+                    CacheControl: 'public, max-age=31536000, immutable'
+                };
+                upUrl = (await s3.upload(originalParams).promise()).Location;
+                prevUrl = (isImage && watermarkedBuffer) ? (await s3.upload({
+                    Bucket: cloud.credentials.bucketName,
+                    Key: `snevio/media/preview_${Date.now()}_${req.file.originalname.replace(/\s+/g, '_')}`,
+                    Body: watermarkedBuffer,
+                    ACL: 'public-read',
+                    ContentType: 'image/jpeg',
+                    CacheControl: 'public, max-age=31536000, immutable'
+                }).promise()).Location : upUrl;
+            } else {
+                throw new Error(`Unsupported cloud provider: ${cloud.provider}`);
             }
+            return { uploadedUrl: upUrl, previewUrl: prevUrl || upUrl };
+        };
+
+        let uploadResult;
+        try {
+            uploadResult = await uploadViaCloud(activeCloud);
+        } catch (uploadErr) {
+            // 🚨 RUNTIME FALLBACK: primary cloud failed mid-upload → retry once on AWS S3
+            const s3Fallback = (activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
+            if (!s3Fallback) throw uploadErr;
+            console.warn(`⚠️ Cloud "${activeCloud.nickname}" (${activeCloud.provider}) failed: ${uploadErr.message} — retrying on AWS S3 emergency fallback.`);
+            await alertAdminCloudFallback(uploadErr.message, `${activeCloud.nickname} (${activeCloud.provider})`);
+            activeCloud = s3Fallback;
+            uploadResult = await uploadViaCloud(s3Fallback);
         }
+        uploadedUrl = uploadResult.uploadedUrl;
+        previewUrl = uploadResult.previewUrl;
 
         activeCloud.usedStorageGB = parseFloat((activeCloud.usedStorageGB + fileSizeGB).toFixed(4));
         await activeCloud.save();
@@ -1682,7 +1870,15 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
             if (planDoc && planDoc.storageConfigId && mongoose.Types.ObjectId.isValid(planDoc.storageConfigId)) overrideCloudId = planDoc.storageConfigId;
         } catch (planErr) { /* plan lookup is best-effort, router has fallbacks */ }
 
-        const activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user.mobile, req.user.role, null, overrideCloudId);
+        let activeCloud;
+        try {
+            activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user.mobile, req.user.role, null, overrideCloudId);
+        } catch (routeErr) {
+            activeCloud = await getEmergencyS3Cloud();
+            if (!activeCloud) throw routeErr;
+            console.warn(`⚠️ Storage router failed (${routeErr.message}) — using AWS S3 emergency fallback for profile media.`);
+            await alertAdminCloudFallback(routeErr.message, 'Storage Router');
+        }
 
         if (!activeCloud) {
             if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -1690,57 +1886,89 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
         }
 
         // 4. Validate credentials for the resolved provider (clear errors instead of 500)
-        const creds = activeCloud.credentials || {};
-        if (activeCloud.provider === 'CUSTOM') {
-            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-            return res.status(400).json({ success: false, message: 'Cloud provider "CUSTOM" is not supported for profile media uploads.' });
-        }
-        const missing = [];
-        if (activeCloud.provider === 'CLOUDINARY') {
-            ['cloudName', 'apiKey', 'apiSecret'].forEach(k => { if (!creds[k]) missing.push(k); });
-        } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(activeCloud.provider)) {
-            ['apiKey', 'apiSecret', 'bucketName'].forEach(k => { if (!creds[k]) missing.push(k); });
-        } else if (activeCloud.provider === 'IMGBB') {
-            if (!creds.apiKey) missing.push('apiKey');
-        } else if (activeCloud.provider === 'MEGA') {
-            if (!creds.apiKey || !creds.apiSecret) missing.push('apiKey/apiSecret');
-        } else {
-            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-            return res.status(400).json({ success: false, message: `Cloud provider "${activeCloud.provider}" is not supported for profile media uploads.` });
-        }
-        if (missing.length > 0) {
-            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-            return res.status(400).json({ success: false, message: `Cloud "${activeCloud.nickname || activeCloud.provider}" is missing credentials: ${missing.join(', ')}. Please update it in Super Admin settings.` });
+        const validateCloudCreds = (cloud) => {
+            const c = cloud.credentials || {};
+            if (cloud.provider === 'CUSTOM') return 'Cloud provider "CUSTOM" is not supported for profile media uploads.';
+            const missing = [];
+            if (cloud.provider === 'CLOUDINARY') {
+                ['cloudName', 'apiKey', 'apiSecret'].forEach(k => { if (!c[k]) missing.push(k); });
+            } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(cloud.provider)) {
+                ['apiKey', 'apiSecret', 'bucketName'].forEach(k => { if (!c[k]) missing.push(k); });
+            } else if (cloud.provider === 'IMGBB') {
+                if (!c.apiKey) missing.push('apiKey');
+            } else if (cloud.provider === 'MEGA') {
+                if (!c.apiKey || !c.apiSecret) missing.push('apiKey/apiSecret');
+            } else {
+                return `Cloud provider "${cloud.provider}" is not supported for profile media uploads.`;
+            }
+            return missing.length > 0 ? `Cloud "${cloud.nickname || cloud.provider}" is missing credentials: ${missing.join(', ')}.` : null;
+        };
+
+        let credsError = validateCloudCreds(activeCloud);
+        if (credsError) {
+            // Primary cloud unusable → try AWS S3 emergency fallback before failing
+            const s3Fallback = await getEmergencyS3Cloud();
+            if (s3Fallback && !validateCloudCreds(s3Fallback)) {
+                console.warn(`⚠️ ${credsError} — rerouting profile media to AWS S3 emergency fallback.`);
+                await alertAdminCloudFallback(credsError, `${activeCloud.nickname || activeCloud.provider} (${activeCloud.provider})`);
+                activeCloud = s3Fallback;
+                credsError = null;
+            } else {
+                if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                return res.status(400).json({ success: false, message: credsError + ' Please update it in Super Admin settings.' });
+            }
         }
 
         // 5. Upload to the assigned cloud (no watermark, clean profile folder)
         const safeName = (req.file.originalname || 'image').replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '');
-        const profileFolder = `snevio_vault/mini-site/${(studio.mobile || 'studio').toString().replace(/\D/g, '').slice(-10)}`;
-        let uploadedUrl = '';
+        const profileFolder = `snevio/studios/${(studio.mobile || 'studio').toString().replace(/\D/g, '').slice(-10)}`;
 
-        if (activeCloud.provider === 'CLOUDINARY') {
-            cloudinary.config({ cloud_name: creds.cloudName, api_key: creds.apiKey, api_secret: creds.apiSecret });
-            uploadedUrl = await new Promise((resolve, reject) => {
-                const stream = cloudinary.uploader.upload_stream(
-                    { resource_type: 'auto', chunk_size: 8000000, folder: profileFolder },
-                    (error, result) => { if (result) resolve(result.secure_url); else reject(error); }
-                );
-                fs.createReadStream(req.file.path).pipe(stream);
-            });
-        } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(activeCloud.provider)) {
-            const s3 = new AWS.S3({
-                accessKeyId: creds.apiKey, secretAccessKey: creds.apiSecret, region: creds.region || 'us-east-1', signatureVersion: 'v4',
-                endpoint: activeCloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (activeCloud.provider === 'CLOUDFLARE_R2' ? creds.cloudName : undefined)
-            });
-            uploadedUrl = (await s3.upload({ Bucket: creds.bucketName, Key: `${profileFolder}/${Date.now()}_${safeName}`, Body: fs.createReadStream(req.file.path), ACL: 'public-read', ContentType: req.file.mimetype }).promise()).Location;
-        } else if (activeCloud.provider === 'IMGBB') {
-            const base64Data = fs.readFileSync(req.file.path, { encoding: 'base64' });
-            const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${creds.apiKey}`, new URLSearchParams({ image: base64Data }));
-            uploadedUrl = imgbbRes.data.data.url;
-        } else {
-            const originalBuffer = fs.readFileSync(req.file.path);
-            const megaStorage = await new Storage({ email: creds.apiKey, password: creds.apiSecret }).ready;
-            uploadedUrl = await (await megaStorage.upload(safeName, originalBuffer).complete).link();
+        const uploadProfileMedia = async (cloud) => {
+            const c = cloud.credentials || {};
+            if (cloud.provider === 'CLOUDINARY') {
+                cloudinary.config({ cloud_name: c.cloudName, api_key: c.apiKey, api_secret: c.apiSecret });
+                return await new Promise((resolve, reject) => {
+                    const stream = cloudinary.uploader.upload_stream(
+                        { resource_type: 'auto', chunk_size: 8000000, folder: profileFolder },
+                        (error, result) => { if (result) resolve(result.secure_url); else reject(error); }
+                    );
+                    fs.createReadStream(req.file.path).pipe(stream);
+                });
+            } else if (['AWS_S3', 'CLOUDFLARE_R2', 'STORJ'].includes(cloud.provider)) {
+                const s3 = new AWS.S3({
+                    accessKeyId: c.apiKey, secretAccessKey: c.apiSecret, region: c.region || 'us-east-1', signatureVersion: 'v4',
+                    endpoint: cloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (cloud.provider === 'CLOUDFLARE_R2' ? c.cloudName : undefined)
+                });
+                return (await s3.upload({
+                    Bucket: c.bucketName,
+                    Key: `${profileFolder}/${Date.now()}_${safeName}`,
+                    Body: fs.createReadStream(req.file.path),
+                    ACL: 'public-read',
+                    ContentType: req.file.mimetype || 'image/jpeg',
+                    CacheControl: 'public, max-age=31536000, immutable'
+                }).promise()).Location;
+            } else if (cloud.provider === 'IMGBB') {
+                const base64Data = fs.readFileSync(req.file.path, { encoding: 'base64' });
+                const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${c.apiKey}`, new URLSearchParams({ image: base64Data }));
+                return imgbbRes.data.data.url;
+            } else {
+                const originalBuffer = fs.readFileSync(req.file.path);
+                const megaStorage = await new Storage({ email: c.apiKey, password: c.apiSecret }).ready;
+                return await (await megaStorage.upload(safeName, originalBuffer).complete).link();
+            }
+        };
+
+        let uploadedUrl;
+        try {
+            uploadedUrl = await uploadProfileMedia(activeCloud);
+        } catch (uploadErr) {
+            // 🚨 RUNTIME FALLBACK: primary cloud failed → retry once on AWS S3
+            const s3Fallback = (activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
+            if (!s3Fallback) throw uploadErr;
+            console.warn(`⚠️ Cloud "${activeCloud.nickname}" (${activeCloud.provider}) failed profile upload: ${uploadErr.message} — retrying on AWS S3 emergency fallback.`);
+            await alertAdminCloudFallback(uploadErr.message, `${activeCloud.nickname} (${activeCloud.provider})`);
+            activeCloud = s3Fallback;
+            uploadedUrl = await uploadProfileMedia(s3Fallback);
         }
 
         // 6. Update storage usage (cloud + studio) and cleanup temp file
@@ -1928,22 +2156,24 @@ app.post('/api/auth/admin-add-user-cloud', authenticateToken, async (req, res) =
                 const failedListHtml = rpt.failed > 0 && rpt.failedNames ? 
                     `<p style="color: #c0392b; font-size: 13px; font-weight: bold;">❌ Failed Files (${rpt.failed}):<br/><span style="font-weight: normal; font-size: 11px;">${rpt.failedNames.join('<br/>')}</span></p>` : '';
 
-                const uploaderHtml = `
-                    <div style="font-family: Arial; padding: 20px; border: 1px solid #3498db; border-radius: 8px;">
-                        <h2 style="color: #3498db;">Upload Completed! 🚀</h2>
-                        <p>Data has been successfully saved for the folder: <strong>${req.body.folderName || 'Client Project'}</strong></p>
-                        
-                        <div style="background: #f8f9fa; padding: 15px; border-radius: 8px; margin-top: 15px; border: 1px solid #eee;">
-                            <h4 style="margin: 0 0 10px 0; color: #2c3e50;">📊 System Report</h4>
-                            <p style="margin: 5px 0; font-size: 14px;">Total Files Attempted: <strong>${rpt.total || 0}</strong></p>
-                            <p style="margin: 5px 0; font-size: 14px; color: #27ae60;">✅ Successfully Uploaded: <strong>${rpt.success || 0}</strong></p>
-                            <p style="margin: 5px 0; font-size: 14px; color: #f39c12;">🔄 Files Retried: <strong>${rpt.retryCount || 0}</strong></p>
-                            <p style="margin: 5px 0; font-size: 14px; color: #e74c3c;">❌ Permanently Failed: <strong>${rpt.failed || 0}</strong></p>
-                            ${failedListHtml}
-                        </div>
-                    </div>
+                const reportRows = `
+                    <strong>Total Files Attempted:</strong> ${rpt.total || 0}<br/>
+                    <strong style="color:#7ee2a8;">✅ Successfully Uploaded:</strong> ${rpt.success || 0}<br/>
+                    <strong style="color:#D4AF37;">🔄 Files Retried:</strong> ${rpt.retryCount || 0}<br/>
+                    <strong style="color:#ff9d9d;">❌ Permanently Failed:</strong> ${rpt.failed || 0}
+                    ${failedListHtml}
                 `;
-                sendBrevoEmail(uploader.email, `📊 Upload Report: ${req.body.folderName || 'Project'}`, uploaderHtml).catch(()=>{});
+                snevioEmail(uploader.email, `📊 Upload Report: ${req.body.folderName || 'Project'}`, {
+                    badge: 'UPLOAD REPORT',
+                    title: 'Upload completed — here\u2019s the report',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Data has been successfully saved for the folder: <strong style="color:#D4AF37;">${req.body.folderName || 'Client Project'}</strong></p>
+                        <p style="color:#c9c9d1;">All files are stored on permanent cloud storage — your client\u2019s memories are safe.</p>
+                        ${goldInfoBoxHtml(reportRows)}`,
+                    ctaText: '📊 Open Dashboard →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Automated upload report from Snevio Studio tools.'
+                }).catch(()=>{});
             }
         }
 
@@ -1960,7 +2190,17 @@ app.post('/api/auth/admin-add-user-cloud', authenticateToken, async (req, res) =
             const dateStr = new Date().toLocaleDateString('en-IN', {timeZone: 'Asia/Kolkata'}) + ' ' + new Date().toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata', hour: '2-digit', minute:'2-digit'});
             const uploader = await Studio.findOneAndUpdate({ mobile: req.user.mobile }, { $push: { "wallet.history": { $each: [{ action: `Failed Upload to ${req.body.mobile}`, amount: `❌ Error`, date: dateStr, type: "upload" }], $position: 0 } }});
             if (uploader && uploader.email && !uploader.email.includes('dummy_')) {
-                sendBrevoEmail(uploader.email, `❌ Upload Failed: ${finalFolderName || 'Data'}`, `<div style="font-family: Arial; padding: 20px; border: 1px solid #e74c3c; border-radius: 8px;"><h2 style="color: #e74c3c;">Upload Failed!</h2><p>Failed to send data to ${req.body.mobile}. Error: ${e.message}</p></div>`).catch(()=>{});
+                snevioEmail(uploader.email, `❌ Upload Failed: ${finalFolderName || 'Data'}`, {
+                    badge: 'UPLOAD FAILED',
+                    title: 'Upload to client account failed',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">We couldn\u2019t deliver data to <strong style="color:#D4AF37;">${req.body.mobile}</strong> for folder <strong>${finalFolderName || 'Data'}</strong>.</p>
+                        ${goldInfoBoxHtml(`<span style="color:#ff9d9d;">${e.message}</span>`)}
+                        <p style="color:#c9c9d1;">Please retry the upload — our team monitors these alerts.</p>`,
+                    ctaText: '🔄 Open Dashboard →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Automated alert from Snevio Studio tools.'
+                }).catch(()=>{});
             }
         }
 
@@ -2076,19 +2316,21 @@ app.post('/api/auth/approve-studio-account', authenticateToken, async (req, res)
 
         // 📩 Send Welcome Email if Approved
         if (isApproved && studio.email && !studio.email.includes('dummy_')) {
-            const htmlContent = `
-                <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px; border-top: 5px solid #2ecc71;">
-                    <h2 style="color: #2ecc71; text-align: center;">Account Approved! 🎉</h2>
-                    <p>Hello <strong>${studio.studioName || studio.ownerName}</strong>,</p>
-                    <p>Congratulations! Your studio partner account request on <strong>Snevio</strong> has been reviewed and approved by our team.</p>
-                    <p>You can now log in to your dashboard to manage clients, upload media, and grow your business.</p>
-                    <div style="text-align: center; margin-top: 25px;">
-                        <a href="${WEBSITE_URL}login" style="background-color: #3498db; color: #ffffff; padding: 12px 25px; text-decoration: none; border-radius: 6px; font-weight: bold;">Login to Dashboard</a>
-                    </div>
-                    <p style="font-size: 11px; color: #999; text-align: center; margin-top: 30px;">Welcome to the Snevio Network!</p>
-                </div>
-            `;
-            sendBrevoEmail(studio.email, "Your Studio Account is Approved! - Snevio", htmlContent).catch(()=>console.log("Welcome Email Failed"));
+            snevioEmail(
+                studio.email,
+                "👑 Your Snevio Studio Account is Approved!",
+                {
+                    badge: 'STUDIO PARTNER',
+                    title: 'Welcome to the Black & Gold league',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${studio.studioName || studio.ownerName}</strong>,</p>
+                        <p style="color:#c9c9d1;">Congratulations! Your studio partner account on <strong>Snevio</strong> has been reviewed and approved by our team.</p>
+                        <p style="color:#c9c9d1;">You can now log in to your dashboard to manage clients, upload media to permanent cloud storage, run QR events with Face Scan, and grow your business.</p>`,
+                    ctaText: '🔐 Login to Dashboard →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Welcome to the Snevio Network — where every frame is VIP.'
+                }
+            ).catch(()=>console.log("Welcome Email Failed"));
         }
 
         res.json({ success: true, message: isApproved ? "Studio Account Approved! Email Sent." : "Studio Account Access Revoked." });
@@ -2366,16 +2608,20 @@ app.post('/api/auth/update-collab-status', async (req, res) => {
             const subject = status === 'Accepted' ? "Collab Request Approved!" : "Collab Request Update";
             const msg = status === 'Accepted' ? "We are excited to work with you." : "Sorry, we can't proceed right now.";
             try {
-                await sendBrevoEmail(
-                    collab.email, 
-                    subject, 
-                    `<div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                        <h2 style="color: #2b5876;">Hi ${collab.name},</h2>
-                        <p style="color: #444; font-size: 15px;">${msg}</p>
-                        <div style="margin-top: 20px;">
-                            <a href="${WEBSITE_URL}" style="background-color: #3498db; color: #fff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Visit Platform</a>
-                        </div>
-                    </div>`
+                await snevioEmail(
+                    collab.email,
+                    subject,
+                    {
+                        badge: 'COLLAB UPDATE',
+                        title: status === 'Accepted' ? 'Collaboration Approved!' : 'Collaboration Update',
+                        bodyHtml: `
+                            <p style="color:#e8e8ee;">Hi <strong style="color:#D4AF37;">${collab.name}</strong>,</p>
+                            <p style="color:#c9c9d1;">${msg}</p>
+                            <p style="color:#c9c9d1;">Visit Snevio to view the latest portfolio and campaign details.</p>`,
+                        ctaText: 'Visit Snevio →',
+                        ctaUrl: WEBSITE_URL,
+                        footerNote: 'Collaboration request from Snevio network.'
+                    }
                 );
             } catch(err) { console.log("Email failed for collab, but DB updated."); }
         }
@@ -2576,26 +2822,23 @@ app.post('/api/auth/deduct-coins-batch', async (req, res) => {
         // ✅ EMAIL NOTIFICATION LOGIC
         const targetEmail = account.data.email;
         if (targetEmail && !targetEmail.includes('dummy_')) {
-            const subject = "Media Unlocked Successfully - Snevio";
-            const htmlContent = `
-                <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px; max-width: 500px; margin: 0 auto; background: #fafafa;">
-                    <h2 style="color: #2ecc71; text-align: center;">Unlock Successful! 🎉</h2>
-                    <p style="color: #444;">Hello <strong>${account.data.name || account.data.studioName || 'User'}</strong>,</p>
-                    <p style="color: #444;">You have successfully unlocked <strong>${filesToUnlock.length}</strong> premium media file(s) on Snevio.</p>
-                    <div style="background: #fff; padding: 15px; border-radius: 5px; margin: 15px 0; border: 1px dashed #ccc;">
-                        <p style="margin: 5px 0;">Total Coins Deducted: <strong style="color: #e74c3c;">${amount}</strong></p>
-                        <p style="margin: 5px 0;">Remaining Coin Balance: <strong style="color: #f39c12;">${wallet.coins}</strong></p>
-                        <p style="margin: 5px 0;">Access Validity: <strong style="color: #3498db;">${expiryDate === 'Permanent' ? 'Permanent' : 'Limited Time'}</strong></p>
-                    </div>
-                    <p style="color: #444; text-align: center;">You can now view, download, and share your media.</p>
-                    <div style="text-align: center; margin-top: 25px;">
-                        <a href="${WEBSITE_URL}" style="background-color: #2ecc71; color: #ffffff; padding: 12px 25px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">View Unlocked Media</a>
-                    </div>
-                    <hr style="margin-top: 30px; border: none; border-top: 1px solid #eee;" />
-                    <p style="font-size: 11px; color: #999; text-align: center;">Thank you for choosing Snevio.</p>
-                </div>
-            `;
-            sendBrevoEmail(targetEmail, subject, htmlContent).catch(e => console.log("Email failed, but unlock success"));
+            const subject = "🔓 Media Unlocked Successfully — Snevio";
+            snevioEmail(targetEmail, subject, {
+                badge: 'UNLOCK CONFIRMED',
+                title: 'Your premium media is unlocked',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${account.data.name || account.data.studioName || 'User'}</strong>,</p>
+                    <p style="color:#c9c9d1;">You have successfully unlocked <strong style="color:#D4AF37;">${filesToUnlock.length}</strong> premium media file(s) on Snevio.</p>
+                    ${goldInfoBoxHtml(`
+                        <strong>Coins Deducted:</strong> <span style="color:#D4AF37;">${amount}</span><br/>
+                        <strong>Remaining Balance:</strong> <span style="color:#D4AF37;">${wallet.coins}</span><br/>
+                        <strong>Access Validity:</strong> ${expiryDate === 'Permanent' ? '♾️ Permanent' : '⏳ ' + expiryDate}
+                    `)}
+                    <p style="color:#c9c9d1;">Your unlocked media is permanently backed up on our cloud — view, download, and share it anytime.</p>`,
+                ctaText: '✨ View Unlocked Media →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Once unlocked, your media stays safe on permanent storage.'
+            }).catch(e => console.log("Email failed, but unlock success"));
         }
 
         res.json({ success: true, wallet });
@@ -3143,10 +3386,23 @@ app.post('/api/auth/emergency-booking', async (req, res) => {
             providerTarget: 'ADMIN' 
         });
         
-        sendBrevoEmail(
-            process.env.ADMIN_EMAIL || process.env.EMAIL_USER, 
-            "🚨 EMERGENCY BOOKING RECEIVED", 
-            `<h2 style="color:red;">Emergency Request!</h2><p>Client: ${emergencyBooking.name} (${mobile})</p><p>Location: ${location}</p><p>Reason: ${reason}</p>`
+        snevioEmail(
+            process.env.ADMIN_EMAIL || process.env.EMAIL_USER,
+            "🚨 EMERGENCY BOOKING RECEIVED — Snevio",
+            {
+                badge: 'EMERGENCY',
+                title: 'Immediate attention required',
+                bodyHtml: `
+                    <p style="color:#ff6b6b;font-weight:bold;">A client has raised an emergency booking request.</p>
+                    ${goldInfoBoxHtml(`
+                        <strong>Client:</strong> ${emergencyBooking.name} (${mobile})<br/>
+                        <strong>Location:</strong> ${location}<br/>
+                        <strong>Reason:</strong> ${reason}
+                    `)}`,
+                ctaText: 'Open Admin Dashboard →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Automated emergency alert from Snevio.'
+            }
         ).catch(() => console.log("Admin Emergency Email failed"));
 
         // ⚡ SOCKET FIRE: Admin ko EMERGENCY alert bhejo!
@@ -3187,25 +3443,22 @@ app.post('/api/auth/send-proposal', async (req, res) => {
         await booking.save();
 
         if (booking.email && !booking.email.includes('dummy_')) {
-            const htmlContent = `
-                <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                    <h2 style="color: #2b5876;">You've received a Custom Proposal! 🎉</h2>
-                    <p style="color: #444;">Hello <strong>${booking.name}</strong>,</p>
-                    <p>We have reviewed your request for <strong>${booking.type}</strong> and generated a customized proposal for you.</p>
-                    
-                    <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; margin: 15px 0; border: 1px dashed #ccc;">
-                        <p style="margin: 5px 0;">Total Estimated Cost: <strong style="color: #2ecc71;">₹${totalPrice}</strong></p>
-                        <p style="margin: 5px 0;">Advance Required (To Book): <strong style="color: #e74c3c;">₹${advanceAmount}</strong></p>
-                        <p style="margin: 5px 0; color: #7f8c8d; font-size: 12px;"><em>This proposal expires on ${expiryTime.toLocaleString()}</em></p>
-                    </div>
-                    
-                    <div style="text-align: center; margin-top: 25px;">
-                        <a href="${WEBSITE_URL}" style="background-color: #f39c12; color: #ffffff; padding: 12px 25px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Details & Pay Advance</a>
-                    </div>
-                    <p style="font-size: 11px; color: #999; text-align: center; margin-top: 30px;">Thank you for choosing Snevio.</p>
-                </div>
-            `;
-            sendBrevoEmail(booking.email, "Action Required: Your Custom Booking Proposal", htmlContent).catch(()=>console.log("Proposal Email Failed"));
+            snevioEmail(booking.email, "👑 Your Custom Snevio Proposal", {
+                badge: 'CUSTOM PROPOSAL',
+                title: 'A proposal crafted for you',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${booking.name}</strong>,</p>
+                    <p style="color:#c9c9d1;">We have reviewed your request for <strong style="color:#ffffff;">${booking.type}</strong> and prepared a customised Black &amp; Gold proposal just for you.</p>
+                    ${goldInfoBoxHtml(`
+                        <strong>Total Estimated Cost:</strong> <span style="color:#D4AF37;font-size:17px;">₹${totalPrice}</span><br/>
+                        <strong>Advance Required (To Book):</strong> <span style="color:#D4AF37;">₹${advanceAmount}</span><br/>
+                        <span style="color:#8a8a95;font-size:12px;">⏳ This proposal expires on ${expiryTime.toLocaleString()}</span>
+                    `)}
+                    <p style="color:#c9c9d1;">Review the details and secure your date with the advance payment.</p>`,
+                ctaText: '✨ View Details & Pay Advance →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Thank you for choosing Snevio for your special moments.'
+            }).catch(()=>console.log("Proposal Email Failed"));
         }
 
         res.json({ success: true, message: "Proposal sent successfully to user!", data: booking });
@@ -3269,19 +3522,19 @@ app.post('/api/auth/accept-proposal', async (req, res) => {
 
         // 📩 Send Confirmation Email
         if (booking.email && !booking.email.includes('dummy_')) {
-            const htmlContent = `
-                <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px; border-top: 5px solid #2ecc71;">
-                    <h2 style="color: #2ecc71;">Booking Confirmed! ✅</h2>
-                    <p>Hello <strong>${booking.name}</strong>,</p>
-                    <p>We have successfully received your advance payment of <strong>₹${booking.proposal.advanceAmount}</strong>.</p>
-                    <p>Your booking for <strong>${booking.type}</strong> is officially confirmed.</p>
-                    <p>Our team will get in touch with you shortly to coordinate the final details.</p>
-                    <div style="text-align: center; margin-top: 25px;">
-                        <a href="${WEBSITE_URL}" style="background-color: #34495e; color: #ffffff; padding: 12px 25px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Booking History</a>
-                    </div>
-                </div>
-            `;
-            sendBrevoEmail(booking.email, "Booking Confirmed - Snevio", htmlContent).catch(()=>console.log("Confirmation Email Failed"));
+            snevioEmail(booking.email, "✅ Booking Confirmed — Snevio", {
+                badge: 'BOOKING CONFIRMED',
+                title: 'You\u2019re officially booked',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${booking.name}</strong>,</p>
+                    <p style="color:#c9c9d1;">We have successfully received your advance payment of <strong style="color:#D4AF37;">₹${booking.proposal.advanceAmount}</strong>.</p>
+                    <p style="color:#c9c9d1;">Your booking for <strong style="color:#ffffff;">${booking.type}</strong> is officially confirmed — celebration mode: activated. ✨</p>
+                    ${goldInfoBoxHtml(`<strong>Advance Received:</strong> ₹${booking.proposal.advanceAmount}<br/><strong>Status:</strong> Confirmed`)}
+                    <p style="color:#c9c9d1;">Our team will get in touch shortly to coordinate the final details.</p>`,
+                ctaText: '📋 View Booking History →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Thank you for trusting Snevio with your moments.'
+            }).catch(()=>console.log("Confirmation Email Failed"));
         }
 
         res.json({ success: true, message: "Advance Paid! Booking Officially Confirmed.", data: booking });
@@ -3344,17 +3597,18 @@ app.post('/api/auth/upload-feed-post', authenticateToken, async (req, res) => {
         User.find({ role: 'USER' }).select('email').then(users => {
             const emails = users.filter(u => u.email && !u.email.includes('dummy_')).map(u => u.email);
             if(emails.length > 0) {
-                const subject = `🔥 New Trending Post from ${studioName || 'a Top Studio'}!`;
-                const htmlContent = `
-                    <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                        <h2 style="color: #e74c3c;">New Trending Media Alert! 📸</h2>
-                        <p style="color: #444;">A top studio just dropped a new amazing shot.</p>
-                        <p style="color: #555;"><i>"${description}"</i></p>
-                        <div style="margin-top: 20px;">
-                            <a href="${WEBSITE_URL}" style="background-color: #2ecc71; color: #fff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold;">Check it out Now!</a>
-                        </div>
-                    </div>
-                `;
+                const subject = `🔥 Trending Drop: ${studioName || 'a Top Studio'} just went viral!`;
+                const htmlContent = renderSnevioEmail({
+                    badge: 'TRENDING NOW',
+                    title: 'Fresh from the Snevio feed',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">A top studio just dropped a new amazing shot.</p>
+                        <p style="color:#D4AF37;font-style:italic;">"${description}"</p>
+                        <p style="color:#c9c9d1;">Be the first to like, share, and save this frame to your Snevio Photography.</p>`,
+                    ctaText: '✨ Check it out Now →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'You\u2019re receiving this because you\u2019re a Snevio member.'
+                });
                 emails.forEach(email => sendBrevoEmail(email, subject, htmlContent).catch(()=>{}));
             }
         });
@@ -3581,6 +3835,41 @@ app.post('/api/studio/:studioSlug/inquiry', async (req, res) => {
         });
         if (studio.leads.length > 500) studio.leads = studio.leads.slice(-500);
         await studio.save();
+
+        // 📩 Notify the studio about the new lead (email + web push, best-effort)
+        const studioName = studio.studioName || studio.ownerName || 'Your Studio';
+        const cleanMessage = ppCleanStr(message, 500);
+        try {
+            if (studio.email && !studio.email.includes('dummy_')) {
+                snevioEmail(studio.email, `📩 New Booking Inquiry — ${studioName}`, {
+                    badge: 'NEW LEAD',
+                    title: 'Someone wants to book you',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Great news — a visitor just submitted a booking inquiry on your Snevio Mini-Website.</p>
+                        ${goldInfoBoxHtml(`
+                            <strong>Name:</strong> ${cleanName}<br/>
+                            <strong>Phone:</strong> ${cleanPhone}<br/>
+                            ${req.body.eventDate ? `<strong>Event Date:</strong> ${ppCleanStr(req.body.eventDate, 60)}<br/>` : ''}
+                            ${req.body.eventType ? `<strong>Event Type:</strong> ${ppCleanStr(req.body.eventType, 120)}<br/>` : ''}
+                            ${cleanMessage ? `<strong>Message:</strong> ${cleanMessage}` : ''}
+                        `)}
+                        <p style="color:#c9c9d1;">Reply on WhatsApp quickly — early replies win bookings. 🔥</p>`,
+                    ctaText: '💬 Reply on WhatsApp →',
+                    ctaUrl: (() => { const wa = studio.whatsappNumber || studio.publicProfile?.whatsappNumber || studio.whatsapp || ''; const digits = String(wa).replace(/\D/g, ''); return digits ? `https://wa.me/${digits}` : WEBSITE_URL; })(),
+                    footerNote: 'You received this because a guest enquired via your Snevio Mini-Website.'
+                }).catch(() => {});
+            }
+            const pushSub = await PushSubscription.findOne({ mobile: studio.mobile });
+            if (pushSub && pushSub.subscription) {
+                await webpush.sendNotification(pushSub.subscription, JSON.stringify({
+                    title: '📩 New Booking Inquiry!',
+                    body: `${cleanName} (${cleanPhone}) sent a booking inquiry via your Mini-Website. Tap to view.`,
+                    url: WEBSITE_URL
+                }));
+            }
+        } catch (notifyErr) {
+            console.log('Studio lead notification failed (non-fatal):', notifyErr.message);
+        }
 
         res.json({ success: true, message: 'Inquiry sent! The studio will contact you soon.' });
     } catch (err) {
@@ -3827,16 +4116,18 @@ app.post('/api/auth/grant-media-access', authenticateToken, async (req, res) => 
 
         // Send Email Notification if receiver has an email
         if (receiverAcc.data.email && !receiverAcc.data.email.includes('dummy_')) {
-            const subject = `You have been granted access to a Premium Media! 🔐`;
-            const html = `
-                <div style="font-family: Arial; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                    <h2 style="color: #2ecc71;">Temporary Access Granted! 🎬</h2>
-                    <p>Hello <strong>${receiverAcc.data.name || 'User'}</strong>,</p>
-                    <p><strong>${senderName}</strong> has shared a premium ${mediaType} with you.</p>
-                    <p style="color: #e74c3c;"><strong>⏳ Access expires in ${hours} hours.</strong></p>
-                    <a href="${WEBSITE_URL}" style="background: #3498db; color: #fff; padding: 10px 20px; text-decoration: none; border-radius: 5px;">Login to View</a>
-                </div>
-            `;
+            const subject = `🔐 Premium Media Shared With You — Snevio`;
+            const html = renderSnevioEmail({
+                badge: 'PRIVATE ACCESS',
+                title: 'Someone shared a memory with you',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Hello <strong style="color:#D4AF37;">${receiverAcc.data.name || 'there'}</strong>,</p>
+                    <p style="color:#c9c9d1;"><strong style="color:#ffffff;">${senderName}</strong> has shared a premium ${mediaType} with you on Snevio.</p>
+                    <p style="color:#ffb4b4;font-weight:bold;">⏳ This access expires in ${hours} hours — don\u2019t miss it.</p>`,
+                ctaText: '🔓 Login to View →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Access is temporary and secure.'
+            });
             sendBrevoEmail(receiverAcc.data.email, subject, html).catch(()=>console.log("Email failed"));
         }
 
@@ -4180,24 +4471,22 @@ app.post('/api/auth/create-album-selection', authenticateToken, async (req, res)
         if (clientEmail && !clientEmail.includes('dummy_')) {
             const magicLink = `${WEBSITE_URL}client-dashboard`; // Yahan user login karke seedha select karega
             
-            const htmlContent = `
-                <div style="font-family: Arial, sans-serif; padding: 25px; border: 1px solid #eee; border-radius: 10px; max-width: 600px; margin: auto;">
-                    <h2 style="color: #2ecc71; text-align: center;">📸 Your Photos are Ready for Selection!</h2>
-                    <p style="color: #444; font-size: 16px;">Hello,</p>
-                    <p style="color: #444; font-size: 15px;"><strong>${sName}</strong> has just uploaded your event photos for the album selection process.</p>
-                    
-                    <div style="background: #f9f9f9; border-left: 4px solid #f1c40f; padding: 15px; margin: 20px 0;">
-                        <h4 style={{margin: '0 0 5px 0'}}>Event: ${folderName}</h4>
-                        <p style={{margin: 0, fontSize: '13px', color: '#666'}}>You can select images in ${totalPhases} phases and collaborate with your family members.</p>
-                    </div>
-
-                    <div style="text-align: center; margin-top: 30px;">
-                        <a href="${magicLink}" style="background-color: #3498db; color: #ffffff; padding: 14px 30px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 16px;">Log In & Start Selecting</a>
-                    </div>
-                    <p style="font-size: 11px; color: #999; text-align: center; margin-top: 30px; border-top: 1px solid #eee; padding-top: 15px;">Powered by Snevio Cloud</p>
-                </div>
-            `;
-            sendBrevoEmail(clientEmail, `Album Selection Request: ${folderName}`, htmlContent).catch(e => console.log("Selection email failed"));
+            const htmlContent = renderSnevioEmail({
+                badge: 'ALBUM SELECTION',
+                title: 'Your photos are ready to relive',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Hello,</p>
+                    <p style="color:#c9c9d1;"><strong style="color:#D4AF37;">${sName}</strong> has uploaded your event photos for the album selection process.</p>
+                    ${goldInfoBoxHtml(`
+                        <strong>📁 Event:</strong> ${folderName}<br/>
+                        <span style="color:#8a8a95;font-size:13px;">Select your favourites in ${totalPhases} phases — collaborate with family and lock in every memory.</span>
+                    `)}
+                    <p style="color:#c9c9d1;">Your selections are saved on permanent cloud storage, so nothing is ever lost.</p>`,
+                ctaText: '✨ Log In & Start Selecting →',
+                ctaUrl: magicLink,
+                footerNote: 'Powered by Snevio Cloud — Black & Gold media experience.'
+            });
+            sendBrevoEmail(clientEmail, `📸 Album Selection Ready: ${folderName}`, htmlContent).catch(e => console.log("Selection email failed"));
         }
 
         // ✅ RECORD SELECTION CREATION HISTORY (SMART ROUTING)
@@ -4221,7 +4510,14 @@ app.post('/api/auth/create-album-selection', authenticateToken, async (req, res)
         if (req.user && req.user.role === 'STUDIO') {
             const uploader = await Studio.findOne({ mobile: req.user.mobile });
             if (uploader && uploader.email && !uploader.email.includes('dummy_')) {
-                sendBrevoEmail(uploader.email, `✅ Selection Upload Successful: ${folderName}`, `<div style="font-family: Arial; padding: 20px; border: 1px solid #2ecc71; border-radius: 8px;"><h2 style="color: #2ecc71;">Smart Album Uploaded!</h2><p>Selection link sent successfully to ${clientMobile}.</p></div>`).catch(()=>{});
+                snevioEmail(uploader.email, `✅ Smart Album Live: ${folderName}`, {
+                    badge: 'ALBUM READY',
+                    title: 'Your selection album is live',
+                    bodyHtml: `<p style="color:#e8e8ee;">Great news — the smart selection album for <strong style="color:#D4AF37;">${folderName}</strong> has been published and the client has been notified. Sit back and watch the selections roll in. 📸</p>`,
+                    ctaText: '📊 Open Dashboard →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Client selections are stored on permanent cloud storage.'
+                }).catch(()=>{});
             }
         }
 
@@ -4233,7 +4529,14 @@ app.post('/api/auth/create-album-selection', authenticateToken, async (req, res)
             const dateStr = new Date().toLocaleDateString('en-IN', {timeZone: 'Asia/Kolkata'}) + ' ' + new Date().toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata', hour: '2-digit', minute:'2-digit'});
             const uploader = await Studio.findOneAndUpdate({ mobile: req.user.mobile }, { $push: { "wallet.history": { $each: [{ action: `Failed Selection Upload for ${req.body.clientMobile}`, amount: `❌ Error`, date: dateStr, type: "upload" }], $position: 0 } }});
             if (uploader && uploader.email && !uploader.email.includes('dummy_')) {
-                sendBrevoEmail(uploader.email, `❌ Selection Upload Failed`, `<div style="font-family: Arial; padding: 20px; border: 1px solid #e74c3c; border-radius: 8px;"><h2 style="color: #e74c3c;">Upload Failed!</h2><p>Failed to send selection album to ${req.body.clientMobile}. Error: ${e.message}</p></div>`).catch(()=>{});
+                snevioEmail(uploader.email, `❌ Selection Upload Failed`, {
+                    badge: 'UPLOAD ISSUE',
+                    title: 'Selection album upload failed',
+                    bodyHtml: `<p style="color:#e8e8ee;">We couldn\u2019t send the selection album to <strong>${req.body.clientMobile}</strong>.</p>${goldInfoBoxHtml(`<span style="color:#ff9d9d;">Error: ${e.message}</span>`)}<p style="color:#c9c9d1;">Please retry from your dashboard — no partial data was saved.</p>`,
+                    ctaText: '🔄 Try Again →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Automated upload alert from Snevio.'
+                }).catch(()=>{});
             }
         }
         res.status(500).json({ success: false, message: "Server error creating selection." });
@@ -4531,45 +4834,48 @@ app.post('/api/auth/update-album-selection', authenticateToken, async (req, res)
             // Email to Studio
             const studioAcc = await Studio.findOne({ mobile: selection.studioMobile });
             if (studioAcc && studioAcc.email) {
-                const studioHtml = `
-                    <div style="font-family: Arial, sans-serif; padding: 20px; background: #fdfdfd; border: 1px solid #ddd; border-radius: 8px;">
-                        <h2 style="color: #2b5876;">Selection Completed! 🎉</h2>
-                        <p style="color: #444;">Your client has finalized their photo selections for <strong>${selection.folderName}</strong>.</p>
-                        <p style="color: #444;">Total Selected: <strong>${safeSelectedImages.length}</strong> photos.</p>
-                        ${extraAmountToPay > 0 ? `<p style="color: #e74c3c;">Note: The client selected extra sheets resulting in an additional charge of <strong>₹${extraAmountToPay}</strong>.</p>` : ''}
-                        <div style="margin-top: 25px;">
-                            <a href="${WEBSITE_URL}" style="background-color: #2ecc71; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Details in Dashboard</a>
-                        </div>
-                    </div>`;
-                sendBrevoEmail(studioAcc.email, `Client Finalized Selection: ${selection.folderName}`, studioHtml).catch(() => {});
+                snevioEmail(studioAcc.email, `🎉 Client Finalized Selection: ${selection.folderName}`, {
+                    badge: 'SELECTION COMPLETE',
+                    title: 'Your client has locked their picks',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Your client has finalized their photo selections for <strong style="color:#D4AF37;">${selection.folderName}</strong>.</p>
+                        ${goldInfoBoxHtml(`<strong>Total Selected:</strong> ${safeSelectedImages.length} photos<br/>${extraAmountToPay > 0 ? `<strong style="color:#ffb4b4;">Extra Sheets Charge:</strong> ₹${extraAmountToPay}` : '<strong style="color:#7ee2a8;">No extra charges</strong>'}`)}
+                        <p style="color:#c9c9d1;">Everything is safely stored on permanent cloud storage — start production whenever you\u2019re ready.</p>`,
+                    ctaText: '📊 View in Dashboard →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Automated notification from Snevio Studio tools.'
+                }).catch(() => {});
             }
             
             // Email to Client
             if (selection.clientEmail && !selection.clientEmail.includes('dummy_')) {
-                const clientHtml = `
-                    <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                        <h2 style="color: #2ecc71;">Selection Submitted! ✅</h2>
-                        <p style="color: #444;">Thank you for finalizing your photos for <strong>${selection.folderName}</strong>.</p>
-                        <p style="color: #444;">You selected <strong>${safeSelectedImages.length}</strong> photos.</p>
-                        ${extraAmountToPay > 0 ? `<p style="color: #e74c3c;">You have an estimated extra charge of <strong>₹${extraAmountToPay}</strong> for additional sheets. The studio will contact you regarding this.</p>` : ''}
-                        <p style="color: #666; font-size: 13px; margin-top: 20px;">The studio has been notified and will begin processing your album.</p>
-                    </div>`;
-                sendBrevoEmail(selection.clientEmail, `Your Selection is Confirmed - ${selection.folderName}`, clientHtml).catch(() => {});
+                snevioEmail(selection.clientEmail, `✅ Selection Confirmed — ${selection.folderName}`, {
+                    badge: 'ALL DONE',
+                    title: 'Your picks are officially locked',
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">Thank you for finalizing your photos for <strong style="color:#D4AF37;">${selection.folderName}</strong>.</p>
+                        ${goldInfoBoxHtml(`<strong>Photos Selected:</strong> ${safeSelectedImages.length}<br/>${extraAmountToPay > 0 ? `<strong style="color:#ffb4b4;">Estimated Extra Charge:</strong> ₹${extraAmountToPay} (the studio will contact you)` : '<strong style="color:#7ee2a8;">No extra charges</strong>'}`)}
+                        <p style="color:#c9c9d1;">The studio has been notified and will begin crafting your album. This is going to be beautiful. 📸</p>`,
+                    ctaText: '🏠 Back to Snevio →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Your selections are permanently archived on Snevio cloud.'
+                }).catch(() => {});
             }
         } else {
             // Email to Client for Phase progression (Phase 1 -> 2, etc.)
             if (selection.clientEmail && !selection.clientEmail.includes('dummy_')) {
-                const phaseHtml = `
-                    <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-                        <h2 style="color: #8e44ad;">Phase ${selection.currentPhase} Complete! 📸</h2>
-                        <p style="color: #444;">You have successfully saved your progress for <strong>${selection.folderName}</strong>.</p>
-                        <p style="color: #444;">${nextPhaseMsg}</p>
-                        <p style="color: #666; font-size: 13px;">So far, you have shortlisted <strong>${safeSelectedImages.length}</strong> photos.</p>
-                        <div style="margin-top: 25px;">
-                            <a href="${WEBSITE_URL}" style="background-color: #3498db; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold;">Continue Selection</a>
-                        </div>
-                    </div>`;
-                sendBrevoEmail(selection.clientEmail, `Phase ${selection.currentPhase} Saved - ${selection.folderName}`, phaseHtml).catch(() => {});
+                snevioEmail(selection.clientEmail, `💾 Phase ${selection.currentPhase} Saved — ${selection.folderName}`, {
+                    badge: 'PROGRESS SAVED',
+                    title: `Phase ${selection.currentPhase} complete`,
+                    bodyHtml: `
+                        <p style="color:#e8e8ee;">You have successfully saved your progress for <strong style="color:#D4AF37;">${selection.folderName}</strong>.</p>
+                        <p style="color:#c9c9d1;">${nextPhaseMsg}</p>
+                        ${goldInfoBoxHtml(`<strong>Shortlisted so far:</strong> ${safeSelectedImages.length} photos`)}
+                        <p style="color:#c9c9d1;">Your picks are safely stored — pick up right where you left off.</p>`,
+                    ctaText: '📸 Continue Selection →',
+                    ctaUrl: WEBSITE_URL,
+                    footerNote: 'Progress is auto-saved on permanent cloud storage.'
+                }).catch(() => {});
             }
         }
 
@@ -4599,13 +4905,16 @@ app.post('/api/auth/freeze-selection', authenticateToken, async (req, res) => {
         // 📩 SEND NOTIFICATION TO STUDIO
         const studioAcc = await Studio.findOne({ mobile: project.studioMobile });
         if (studioAcc && studioAcc.email) {
-            const studioHtml = `
-                <div style="font-family: Arial; padding: 20px; border: 1px solid #2ecc71; border-radius: 8px;">
-                    <h2 style="color: #2ecc71;">Album Locked by Client! 🚀</h2>
-                    <p>Good news! Your client <strong>${project.clientMobile}</strong> has manually confirmed and locked their selection for <strong>${project.folderName}</strong>.</p>
-                    <p>You don't need to wait for 72 hours. You can start the album production right now!</p>
-                </div>`;
-            sendBrevoEmail(studioAcc.email, `🚀 Client Locked Selection: ${project.folderName}`, studioHtml).catch(() => {});
+            snevioEmail(studioAcc.email, `🚀 Album Locked Early: ${project.folderName}`, {
+                badge: 'CLIENT LOCKED',
+                title: 'Selection confirmed ahead of schedule',
+                bodyHtml: `
+                    <p style="color:#e8e8ee;">Good news! Your client <strong style="color:#D4AF37;">${project.clientMobile}</strong> has manually confirmed and locked their selection for <strong style="color:#ffffff;">${project.folderName}</strong>.</p>
+                    <p style="color:#c9c9d1;">No need to wait for the 72-hour window — you can start album production right now. 🏆</p>`,
+                ctaText: '📊 Open Dashboard →',
+                ctaUrl: WEBSITE_URL,
+                footerNote: 'Automated notification from Snevio Studio tools.'
+            }).catch(() => {});
         }
 
         res.json({ success: true, message: 'Album Frozen Successfully!' });
@@ -4740,27 +5049,33 @@ const checkAndSendReminders = async () => {
                 // 1. Email to Studio
                 const studioAcc = await Studio.findOne({ mobile: project.studioMobile });
                 if (studioAcc && studioAcc.email) {
-                    const studioHtml = `
-                        <div style="font-family: Arial; padding: 20px; border: 1px solid #e67e22; border-radius: 8px;">
-                            <h2 style="color: #e67e22;">⏳ Album Delivery Reminder</h2>
-                            <p>Hello Studio,</p>
-                            <p>The album <strong>${project.folderName}</strong> is expected to be delivered in exactly <strong>${reminderToSend} days</strong>.</p>
-                            <p>Please ensure printing and binding are on track to meet the deadline.</p>
-                        </div>`;
-                    sendBrevoEmail(studioAcc.email, `⏳ ${reminderToSend} Days Left: ${project.folderName}`, studioHtml).catch(()=>{});
+                    snevioEmail(studioAcc.email, `⏳ ${reminderToSend} Days Left: ${project.folderName}`, {
+                        badge: 'DELIVERY REMINDER',
+                        title: `Album delivery in ${reminderToSend} day(s)`,
+                        bodyHtml: `
+                            <p style="color:#e8e8ee;">Hello Studio,</p>
+                            <p style="color:#c9c9d1;">The album <strong style="color:#D4AF37;">${project.folderName}</strong> is expected to be delivered in exactly <strong style="color:#ffffff;">${reminderToSend} days</strong>.</p>
+                            <p style="color:#c9c9d1;">Please ensure printing and binding are on track to hit the deadline — your client is counting on you. 📸</p>`,
+                        ctaText: '📊 Open Dashboard →',
+                        ctaUrl: WEBSITE_URL,
+                        footerNote: 'Automated delivery reminder from Snevio.'
+                    }).catch(()=>{});
                 }
 
                 // 2. Email to Client
                 if (!project.clientEmail.includes('dummy_')) {
-                    const clientHtml = `
-                        <div style="font-family: Arial; padding: 20px; border: 1px solid #3498db; border-radius: 8px;">
-                            <h2 style="color: #3498db;">Exciting News! 🎉</h2>
-                            <p>Hello,</p>
-                            <p>Your beautiful album for <strong>${project.folderName}</strong> is almost ready!</p>
-                            <p>Expected delivery is in just <strong>${reminderToSend} days</strong>.</p>
-                            <p>We can't wait for you to see the final result!</p>
-                        </div>`;
-                    sendBrevoEmail(project.clientEmail, `Your Album is Almost Ready! (${reminderToSend} Days Left)`, clientHtml).catch(()=>{});
+                    snevioEmail(project.clientEmail, `🎉 Your Album is Almost Ready! (${reminderToSend} Days Left)`, {
+                        badge: 'ALMOST THERE',
+                        title: 'Your memories are almost in hand',
+                        bodyHtml: `
+                            <p style="color:#e8e8ee;">Hello,</p>
+                            <p style="color:#c9c9d1;">Your beautiful album for <strong style="color:#D4AF37;">${project.folderName}</strong> is almost ready!</p>
+                            ${goldInfoBoxHtml(`<strong>Expected Delivery:</strong> in just ${reminderToSend} day(s)`)}
+                            <p style="color:#c9c9d1;">We can\u2019t wait for you to hold those memories in your hands. ✨</p>`,
+                        ctaText: '🏠 Back to Snevio →',
+                        ctaUrl: WEBSITE_URL,
+                        footerNote: 'Delivery updates from your Snevio studio partner.'
+                    }).catch(()=>{});
                 }
 
                 // 3. Mark as sent in DB
@@ -5174,12 +5489,15 @@ cron.schedule('0 0 * * *', async () => { // यह हर रात 12 बजे
             'images.expiryDate': { $lt: now } 
         });
 
+        // 🛡️ Protected URLs (unlocked / saved to user folders) are never stripped
+        const protectedUrls = await getProtectedMediaUrls();
+
         for (let proj of expiredProjects) {
             // 2. Cloudinary/S3 से डिलीट करने का कोड (ऊपर दी गई 'wipe-cloud' वाली logic जैसा)
             // यहाँ आप अपनी delete-specific-data वाली logic का इस्तेमाल करेंगे
             
-            // 3. डेटाबेस से इमेजेस हटा दें
-            proj.images = proj.images.filter(img => new Date(img.expiryDate) > now);
+            // 3. डेटाबेस से इमेजेस हटा दें (protected URLs skip)
+            proj.images = proj.images.filter(img => new Date(img.expiryDate) > now && !protectedUrls.has(img.url));
             await proj.save();
             console.log(`✅ Cleaned expired media for project: ${proj.folderName}`);
         }
@@ -5218,8 +5536,8 @@ cron.schedule('0 */6 * * *', async () => {
                     await notifyQrSessionUser(
                         session,
                         user,
-                        '⏰ Reminder: Your Event Photos Are Waiting!',
-                        `Your photos for ${session.title} are still waiting! Scan your face in Snevio to view & download them.`
+                        '⏰ Your Event Photos Are Still Waiting!',
+                        `Hi! Your photos for ${session.title} are safely stored and waiting. Open Snevio, scan your face, and claim your memories. ✨`
                     );
                     user.reminderCount = 2;
                     user.lastNotifiedAt = now;
@@ -5229,8 +5547,8 @@ cron.schedule('0 */6 * * *', async () => {
                     await notifyQrSessionUser(
                         session,
                         user,
-                        '🚨 Expiring Soon: Event Photos Access Ends Within 24 Hours!',
-                        `Hurry! Access to your photos for ${session.title} expires within 24 hours. Scan your face now to view & download them.`
+                        '🚨 Last Call: Photos Expire in Under 24 Hours!',
+                        `Don't miss out — access to your ${session.title} photos ends within 24 hours. Scan your face in Snevio now to save them forever. ⏳`
                     );
                     user.reminderCount = 3;
                     user.lastNotifiedAt = now;
@@ -5318,7 +5636,18 @@ app.post('/api/auth/rollback-uploads', authenticateToken, async (req, res) => {
 
         if (!targetCloud) return res.status(400).json({ success: false, message: "Cloud config not found." });
 
-        console.log(`🧹 ROLLBACK INITIATED: Trashing ${fileUrls.length} orphaned files from ${targetCloud.provider}...`);
+        // 🛡️ NEVER delete media that users have unlocked or saved to their folders
+        const protectedUrls = await getProtectedMediaUrls();
+        const safeUrls = (fileUrls || []).filter(u => !protectedUrls.has(u));
+        const skippedCount = (fileUrls || []).length - safeUrls.length;
+        if (skippedCount > 0) {
+            console.log(`🛡️ Rollback skipped ${skippedCount} protected (unlocked/saved) file(s).`);
+        }
+        if (safeUrls.length === 0) {
+            return res.json({ success: true, message: "All requested files are protected user media — nothing deleted.", skipped: skippedCount });
+        }
+
+        console.log(`🧹 ROLLBACK INITIATED: Trashing ${safeUrls.length} orphaned files from ${targetCloud.provider}...`);
 
         let deletedCount = 0;
         let freedSpaceGB = 0; // Approximate
@@ -5327,7 +5656,7 @@ app.post('/api/auth/rollback-uploads', authenticateToken, async (req, res) => {
         if (targetCloud.provider === 'CLOUDINARY') {
             cloudinary.config({ cloud_name: targetCloud.credentials.cloudName, api_key: targetCloud.credentials.apiKey, api_secret: targetCloud.credentials.apiSecret });
             
-            for (let url of fileUrls) {
+            for (let url of safeUrls) {
                 try {
                     // Extract Public ID from Cloudinary URL (e.g., snevio_vault/1234_abc)
                     const splitUrl = url.split('/');
@@ -5347,7 +5676,7 @@ app.post('/api/auth/rollback-uploads', authenticateToken, async (req, res) => {
                 endpoint: targetCloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (targetCloud.provider === 'CLOUDFLARE_R2' ? targetCloud.credentials.cloudName : undefined)
             });
 
-            for (let url of fileUrls) {
+            for (let url of safeUrls) {
                 try {
                     // Extract Key from URL
                     const urlObj = new URL(url);
@@ -6015,8 +6344,8 @@ app.post('/api/qr-session/:sessionId/notify-users', authenticateToken, async (re
             return res.json({ success: true, notifiedCount: 0, message: 'All guests have already viewed the photos.' });
         }
 
-        const title = '📸 Event Photos Ready!';
-        const message = `Photos for ${session.title} are uploaded! Scan your face to view & download.`;
+        const title = '📸 Your Event Photos Are Ready!';
+        const message = `Great news! Photos from ${session.title} have been uploaded. Scan your face in Snevio to view & download your memories.`;
 
         for (const user of unviewedUsers) {
             await notifyQrSessionUser(session, user, title, message);
