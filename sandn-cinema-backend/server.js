@@ -1241,24 +1241,91 @@ const alertAdminCloudFallback = async (reason, failedCloudName) => {
     }
 };
 
-// 🛡️ PROTECTED MEDIA URLS: URLs that must NEVER be deleted from cloud storage —
-// anything a user has unlocked (wallet.unlockedFiles) or saved into any of their
-// folders (uploadedData, incl. "Snevio Photography" / "Snevio Exclusive Events").
+// 👑 SUBSCRIPTION HELPERS (models.js fields: activePlan{type,validUntil}, isPremium, storagePlan, planExpiryDate)
+const hasActiveSubscriptionPlan = (plan) => !!(plan && (plan.type === 'VIP' || plan.type === 'PREMIUM') && plan.validUntil && new Date(plan.validUntil) > new Date());
+const isUserSubscribed = (doc) => !!doc && (doc.isPremium === true || hasActiveSubscriptionPlan(doc.activePlan));
+const isStudioSubscribed = (doc) => !!doc && (
+    hasActiveSubscriptionPlan(doc.activePlan) ||
+    (doc.storagePlan && doc.storagePlan !== 'FREE' && (!doc.planExpiryDate || new Date(doc.planExpiryDate) > new Date()))
+);
+
+// Flexible id → Mongo query (mobile number or email login)
+const accountQueryById = (id) => {
+    const raw = String(id || '');
+    const clean = getCleanMobile(raw);
+    return raw.includes('@')
+        ? { email: clean.toLowerCase() }
+        : { mobile: { $in: Array.from(new Set([raw, clean].filter(Boolean))) } };
+};
+
+// 🚨 S3 FALLBACK GATE: auto AWS S3 fallback is reserved for Admins and
+// Subscribed (Paid) Studios & Users only — free tier gets a clean error instead.
+const canUseS3Fallback = async (role, id) => {
+    try {
+        if (role === 'ADMIN' || role === 'OWNER') return true;
+        if (!id) return false;
+        if (role === 'STUDIO') {
+            const s = await Studio.findOne(accountQueryById(id)).select('activePlan storagePlan planExpiryDate').lean();
+            return isStudioSubscribed(s);
+        }
+        if (role === 'USER') {
+            const u = await User.findOne(accountQueryById(id)).select('activePlan isPremium').lean();
+            return isUserSubscribed(u);
+        }
+    } catch (e) {
+        console.log('S3 fallback gate check failed:', e.message);
+    }
+    return false;
+};
+
+// 🛡️ PROTECTED MEDIA URLS: URLs that must NEVER be deleted from cloud storage.
+// • Subscribed users → ALL unlocked + saved folder files protected for life.
+// • Free users → respect their existing expiry window; files with no expiry
+//   timestamp get a 30-day protection fallback.
+const UNLOCK_PROTECTION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+const isUnlockEntryProtected = (f, subscribed) => {
+    if (subscribed) return true;
+    const expiry = f && f.expiry;
+    if (expiry === 'Permanent') return true;
+    if (expiry) {
+        const d = new Date(expiry);
+        return isNaN(d) ? true : d > new Date();
+    }
+    // No expiry timestamp → 30-day fallback window from unlockTime
+    const base = f && f.unlockTime ? new Date(f.unlockTime) : null;
+    if (!base || isNaN(base)) return true;
+    return (Date.now() - base.getTime()) < UNLOCK_PROTECTION_WINDOW_MS;
+};
+
+const isFolderProtected = (folder, subscribed) => {
+    if (subscribed) return true;
+    if (folder && folder.expiryDate) {
+        const d = new Date(folder.expiryDate);
+        return isNaN(d) ? true : d > new Date();
+    }
+    // No explicit folder expiry → 30-day fallback from folder creation (safe default: protect)
+    const base = folder && folder.createdAt ? new Date(folder.createdAt) : null;
+    if (!base || isNaN(base)) return true;
+    return (Date.now() - base.getTime()) < UNLOCK_PROTECTION_WINDOW_MS;
+};
+
 const getProtectedMediaUrls = async () => {
     const protectedUrls = new Set();
     const addUrl = (u) => { if (u && typeof u === 'string') protectedUrls.add(u); };
-    const collect = (wallet) => {
-        (wallet?.unlockedFiles || []).forEach(f => addUrl(typeof f === 'string' ? f : f?.fileUrl));
-    };
-    const collectFolders = (uploadedData) => {
-        (Array.isArray(uploadedData) ? uploadedData : []).forEach(folder => {
-            (folder?.files || []).forEach(item => addUrl(typeof item === 'string' ? item : (item?.url || item?.fileUrl)));
-        });
-    };
     for (const Model of [User, Studio, Admin]) {
         try {
-            const docs = await Model.find({}, 'wallet.unlockedFiles uploadedData').lean();
-            docs.forEach(d => { collect(d.wallet); collectFolders(d.uploadedData); });
+            const docs = await Model.find({}, 'wallet.unlockedFiles uploadedData activePlan isPremium storagePlan planExpiryDate').lean();
+            docs.forEach(d => {
+                const subscribed = Model === Admin ? true : (Model === Studio ? isStudioSubscribed(d) : isUserSubscribed(d));
+                (d.wallet?.unlockedFiles || []).forEach(f => {
+                    if (isUnlockEntryProtected(f, subscribed)) addUrl(typeof f === 'string' ? f : f?.fileUrl);
+                });
+                (Array.isArray(d.uploadedData) ? d.uploadedData : []).forEach(folder => {
+                    if (!isFolderProtected(folder, subscribed)) return;
+                    (folder?.files || []).forEach(item => addUrl(typeof item === 'string' ? item : (item?.url || item?.fileUrl)));
+                });
+            });
         } catch (e) {
             console.log(`⚠️ Protected URL scan skipped ${Model.modelName}:`, e.message);
         }
@@ -1326,15 +1393,19 @@ const getOrUpdateActiveStorage = async (fileSizeGB = 0.05, userMobile = null, us
             );
         }
 
-        // 5. 🚨 EMERGENCY FALLBACK: AWS S3 — only when NO usable StorageConfig exists at all
+        // 5. 🚨 EMERGENCY FALLBACK: AWS S3 — only when NO usable StorageConfig exists at all,
+        //    and only for Admins / Subscribed (Paid) Studios & Users.
         if (!activeStorage) {
-            const s3Fallback = await getEmergencyS3Cloud();
+            const fallbackAllowed = await canUseS3Fallback(userRole, userMobile);
+            const s3Fallback = fallbackAllowed ? await getEmergencyS3Cloud() : null;
             if (s3Fallback) {
-                console.warn('⚠️ No active StorageConfig found — routing upload to AWS S3 emergency fallback.');
+                console.warn(`⚠️ No active StorageConfig found — routing ${userRole || 'unknown'} upload to AWS S3 emergency fallback.`);
                 await alertAdminCloudFallback('No usable StorageConfig in database', 'None configured');
                 return s3Fallback;
             }
-            throw new Error("🚨 CRITICAL: No storage accounts have free space and AWS S3 fallback is not configured!");
+            throw new Error(fallbackAllowed
+                ? "🚨 CRITICAL: No storage accounts have free space and AWS S3 fallback is not configured!"
+                : "🚨 CRITICAL: No storage accounts available. Please configure a cloud in Super Admin settings.");
         }
 
         return activeStorage;
@@ -1638,9 +1709,16 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
         try {
             activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user?.mobile, req.user?.role, projectId, overrideCloudId);
         } catch (routeErr) {
-            // Router itself failed → last-resort AWS S3 emergency fallback
-            activeCloud = await getEmergencyS3Cloud();
-            if (!activeCloud) throw routeErr;
+            // Router itself failed → last-resort AWS S3 emergency fallback (subscribed only)
+            const fallbackAllowed = await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email);
+            activeCloud = fallbackAllowed ? await getEmergencyS3Cloud() : null;
+            if (!activeCloud) {
+                if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+                if (!fallbackAllowed) {
+                    return res.status(503).json({ success: false, message: "Primary cloud temporarily unavailable. Upgrade to a Pro plan for automatic AWS backup." });
+                }
+                throw routeErr;
+            }
             console.warn(`⚠️ Storage router failed (${routeErr.message}) — using AWS S3 emergency fallback.`);
             await alertAdminCloudFallback(routeErr.message, 'Storage Router');
         }
@@ -1652,9 +1730,10 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
             return res.status(400).json({ success: false, message: "Storage Configuration missing! Make sure a Cloud is active." });
         }
 
-        // 🛑 THE FIX 3: IMGBB Video Crash Protector (with S3 fallback if configured)
+        // 🛑 THE FIX 3: IMGBB Video Crash Protector (S3 fallback only for subscribed plans)
         if (activeCloud.provider === 'IMGBB' && !isImage) {
-            const s3Fallback = await getEmergencyS3Cloud();
+            const fallbackAllowed = await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email);
+            const s3Fallback = fallbackAllowed ? await getEmergencyS3Cloud() : null;
             if (s3Fallback) {
                 console.warn('⚠️ IMGBB cannot store videos — rerouting to AWS S3 emergency fallback.');
                 await alertAdminCloudFallback('IMGBB does not support video files', `${activeCloud.nickname} (IMGBB)`);
@@ -1662,7 +1741,9 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
             } else {
                 if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
                 console.error("🚨 CRASH AVOIDED: IMGBB rejected a video upload.");
-                return res.status(400).json({ success: false, message: "IMGBB does not support videos. Please set Cloudinary or S3 as your active storage." });
+                return res.status(400).json({ success: false, message: fallbackAllowed
+                    ? "IMGBB does not support videos and AWS S3 fallback is not configured. Please set Cloudinary or S3 as your active storage."
+                    : "IMGBB does not support videos. Upgrade to a Pro plan for automatic AWS backup, or ask admin to set Cloudinary/S3 as active storage." });
             }
         }
 
@@ -1794,9 +1875,16 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
         try {
             uploadResult = await uploadViaCloud(activeCloud);
         } catch (uploadErr) {
-            // 🚨 RUNTIME FALLBACK: primary cloud failed mid-upload → retry once on AWS S3
-            const s3Fallback = (activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
-            if (!s3Fallback) throw uploadErr;
+            // 🚨 RUNTIME FALLBACK: primary cloud failed mid-upload → retry once on AWS S3 (subscribed only)
+            const fallbackAllowed = await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email);
+            const s3Fallback = (!fallbackAllowed || activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
+            if (!s3Fallback) {
+                if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+                if (!fallbackAllowed) {
+                    return res.status(503).json({ success: false, message: "Primary cloud temporarily unavailable. Upgrade to a Pro plan for automatic AWS backup." });
+                }
+                throw uploadErr;
+            }
             console.warn(`⚠️ Cloud "${activeCloud.nickname}" (${activeCloud.provider}) failed: ${uploadErr.message} — retrying on AWS S3 emergency fallback.`);
             await alertAdminCloudFallback(uploadErr.message, `${activeCloud.nickname} (${activeCloud.provider})`);
             activeCloud = s3Fallback;
@@ -1840,7 +1928,7 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
         const studioQuery = rawId.includes('@')
             ? { email: cleanId.toLowerCase() }
             : { mobile: { $in: Array.from(new Set([rawId, cleanId].filter(Boolean))) } };
-        const studio = await Studio.findOne(studioQuery).select('mobile email storagePlan allocatedStorageGB usedStorageGB activePlan');
+        const studio = await Studio.findOne(studioQuery).select('mobile email storagePlan allocatedStorageGB usedStorageGB activePlan planExpiryDate');
         if (!studio) {
             if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(404).json({ success: false, message: 'Studio account not found' });
@@ -1859,25 +1947,41 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
             return res.status(403).json({ success: false, message: `Storage Limit Exceeded! You have used ${used.toFixed(2)}GB of your ${allocated}GB plan.` });
         }
 
-        // 3. ☁️ Resolve cloud: plan-specific storageConfigId first, then Super Admin routing (paid/free), then active fallback
-        let overrideCloudId = null;
-        try {
-            const planId = studio.activePlan && studio.activePlan.id;
-            const planName = studio.activePlan && studio.activePlan.planName;
-            let planDoc = null;
-            if (planId && mongoose.Types.ObjectId.isValid(planId)) planDoc = await SubscriptionPlan.findById(planId);
-            if (!planDoc && planName) planDoc = await SubscriptionPlan.findOne({ planName });
-            if (planDoc && planDoc.storageConfigId && mongoose.Types.ObjectId.isValid(planDoc.storageConfigId)) overrideCloudId = planDoc.storageConfigId;
-        } catch (planErr) { /* plan lookup is best-effort, router has fallbacks */ }
-
-        let activeCloud;
-        try {
-            activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user.mobile, req.user.role, null, overrideCloudId);
-        } catch (routeErr) {
+        // 3. ☁️ Resolve cloud:
+        //    👑 Subscribed studios → prefer AWS S3 (permanent brand assets), else Admin routing
+        //    🆓 Free studios → Admin-selected cloud only (no S3 emergency fallback)
+        const studioSubscribed = isStudioSubscribed(studio);
+        let activeCloud = null;
+        if (studioSubscribed) {
             activeCloud = await getEmergencyS3Cloud();
-            if (!activeCloud) throw routeErr;
-            console.warn(`⚠️ Storage router failed (${routeErr.message}) — using AWS S3 emergency fallback for profile media.`);
-            await alertAdminCloudFallback(routeErr.message, 'Storage Router');
+            if (activeCloud) console.log(`👑 Subscribed studio ${studio.mobile} — routing mini-site media to AWS S3.`);
+        }
+        if (!activeCloud) {
+            let overrideCloudId = null;
+            try {
+                const planId = studio.activePlan && studio.activePlan.id;
+                const planName = studio.activePlan && studio.activePlan.planName;
+                let planDoc = null;
+                if (planId && mongoose.Types.ObjectId.isValid(planId)) planDoc = await SubscriptionPlan.findById(planId);
+                if (!planDoc && planName) planDoc = await SubscriptionPlan.findOne({ planName });
+                if (planDoc && planDoc.storageConfigId && mongoose.Types.ObjectId.isValid(planDoc.storageConfigId)) overrideCloudId = planDoc.storageConfigId;
+            } catch (planErr) { /* plan lookup is best-effort, router has fallbacks */ }
+
+            try {
+                activeCloud = await getOrUpdateActiveStorage(fileSizeGB, req.user.mobile, req.user.role, null, overrideCloudId);
+            } catch (routeErr) {
+                const fallbackAllowed = studioSubscribed || (await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email));
+                activeCloud = fallbackAllowed ? await getEmergencyS3Cloud() : null;
+                if (!activeCloud) {
+                    if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                    if (!fallbackAllowed) {
+                        return res.status(503).json({ success: false, message: "Primary cloud temporarily unavailable. Upgrade to a Pro plan for automatic AWS backup." });
+                    }
+                    throw routeErr;
+                }
+                console.warn(`⚠️ Storage router failed (${routeErr.message}) — using AWS S3 emergency fallback for profile media.`);
+                await alertAdminCloudFallback(routeErr.message, 'Storage Router');
+            }
         }
 
         if (!activeCloud) {
@@ -1906,8 +2010,9 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
 
         let credsError = validateCloudCreds(activeCloud);
         if (credsError) {
-            // Primary cloud unusable → try AWS S3 emergency fallback before failing
-            const s3Fallback = await getEmergencyS3Cloud();
+            // Primary cloud unusable → AWS S3 emergency fallback (subscribed studios only)
+            const fallbackAllowed = studioSubscribed || (await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email));
+            const s3Fallback = fallbackAllowed ? await getEmergencyS3Cloud() : null;
             if (s3Fallback && !validateCloudCreds(s3Fallback)) {
                 console.warn(`⚠️ ${credsError} — rerouting profile media to AWS S3 emergency fallback.`);
                 await alertAdminCloudFallback(credsError, `${activeCloud.nickname || activeCloud.provider} (${activeCloud.provider})`);
@@ -1915,6 +2020,9 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
                 credsError = null;
             } else {
                 if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                if (!fallbackAllowed) {
+                    return res.status(503).json({ success: false, message: "Primary cloud temporarily unavailable. Upgrade to a Pro plan for automatic AWS backup." });
+                }
                 return res.status(400).json({ success: false, message: credsError + ' Please update it in Super Admin settings.' });
             }
         }
@@ -1962,9 +2070,16 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
         try {
             uploadedUrl = await uploadProfileMedia(activeCloud);
         } catch (uploadErr) {
-            // 🚨 RUNTIME FALLBACK: primary cloud failed → retry once on AWS S3
-            const s3Fallback = (activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
-            if (!s3Fallback) throw uploadErr;
+            // 🚨 RUNTIME FALLBACK: primary cloud failed → retry once on AWS S3 (subscribed studios only)
+            const fallbackAllowed = studioSubscribed || (await canUseS3Fallback(req.user?.role, req.user?.mobile || req.user?.email));
+            const s3Fallback = (!fallbackAllowed || activeCloud.provider === 'AWS_S3') ? null : await getEmergencyS3Cloud();
+            if (!s3Fallback) {
+                if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                if (!fallbackAllowed) {
+                    return res.status(503).json({ success: false, message: "Primary cloud temporarily unavailable. Upgrade to a Pro plan for automatic AWS backup." });
+                }
+                throw uploadErr;
+            }
             console.warn(`⚠️ Cloud "${activeCloud.nickname}" (${activeCloud.provider}) failed profile upload: ${uploadErr.message} — retrying on AWS S3 emergency fallback.`);
             await alertAdminCloudFallback(uploadErr.message, `${activeCloud.nickname} (${activeCloud.provider})`);
             activeCloud = s3Fallback;
@@ -2761,8 +2876,8 @@ app.post('/api/auth/deduct-coins-batch', async (req, res) => {
             finalAmount = 0; // VIP pays 0 coins
             finalExpiry = 'Permanent'; // VIP gets lifetime access
         } else if (isPremium) {
-            // Premium gets 1 Year expiry securely forced by backend
-            finalExpiry = new Date(new Date().getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
+            // Premium gets 90 Days expiry securely forced by backend
+            finalExpiry = new Date(new Date().getTime() + 90 * 24 * 60 * 60 * 1000).toISOString();
         }
 
         if (finalAmount > 0 && wallet.coins < finalAmount) {

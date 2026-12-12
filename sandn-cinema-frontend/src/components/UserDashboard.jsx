@@ -1365,7 +1365,7 @@ const UserDashboard = ({ user, userData, onLogout }) => {
             if (activeSubscription?.type === 'VIP') {
                 expiryDate = 'Permanent'; // VIP gets lifetime
             } else if (activeSubscription?.type === 'PREMIUM') {
-                expiryDate = new Date(new Date().getTime() + 365 * 24 * 60 * 60 * 1000).toISOString(); // Premium gets 1 Year
+                expiryDate = new Date(new Date().getTime() + 90 * 24 * 60 * 60 * 1000).toISOString(); // Premium gets 90 Days
             } else {
                 // Free user gets normal expiry
                 if (activeFolder?.unlockValidity === '24 Hours' || activeFolder?.folderName === 'Snevio Photography') {
