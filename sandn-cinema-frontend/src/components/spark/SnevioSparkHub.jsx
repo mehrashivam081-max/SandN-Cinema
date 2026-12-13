@@ -117,9 +117,10 @@ const SparkHub = ({ apiBase, getToken }) => {
 
     const setStatus = async (project, status) => {
         try {
-            const res = await axios.patch(`${sparkBase}/projects/${project._id}/status`, { status }, { headers: headers() });
+            const res = await axios.put(`${sparkBase}/projects/${project._id}/status`, { status }, { headers: headers() });
             if (res.data.success) { showToast(`Project ${status.toLowerCase()}`); await loadProjects(); if (status !== 'ACTIVE') setSelected(null); }
-        } catch (e) { showToast('Status update failed'); }
+            else showToast(res.data.message || 'Status update failed');
+        } catch (e) { showToast(e.response?.data?.message || 'Status update failed'); }
     };
 
     // ---------- Render ----------

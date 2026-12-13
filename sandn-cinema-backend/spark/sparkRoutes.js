@@ -204,8 +204,8 @@ router.put('/projects/:id/bible', async (req, res) => {
     }
 });
 
-// PATCH /api/spark/projects/:id/status — COMPLETED | DELETED (memory persists until then)
-router.patch('/projects/:id/status', async (req, res) => {
+// PUT|PATCH /api/spark/projects/:id/status — COMPLETED | DELETED (memory persists until then)
+const updateProjectStatus = async (req, res) => {
     try {
         const { status } = req.body || {};
         if (!['COMPLETED', 'DELETED', 'ACTIVE'].includes(status)) {
@@ -218,6 +218,8 @@ router.patch('/projects/:id/status', async (req, res) => {
         console.error('Spark status error:', e.message);
         res.status(500).json({ success: false, message: 'Failed to update project status.' });
     }
-});
+};
+router.patch('/projects/:id/status', updateProjectStatus);
+router.put('/projects/:id/status', updateProjectStatus);
 
 module.exports = router;

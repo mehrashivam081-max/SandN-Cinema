@@ -2,14 +2,14 @@ const axios = require('axios');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Pluggable AI Provider Registry
-// Eco tier:  Gemini 2.0 Flash + Groq Llama 3.3 70B
+// Eco tier:  Gemini 2.5 Flash (→2.0 fallback) + Groq Llama 3.3 70B (→3.1 8B fallback)
 // Pro tier:  OpenAI (optional — falls back to Eco gracefully)
 // Add new providers here ONLY — routes/AI logic never change.
 // ==========================================
 
 const PROVIDERS = {
     gemini: {
-        name: 'Google Gemini 2.0 Flash',
+        name: 'Google Gemini 2.5 Flash',
         envKey: 'GEMINI_API_KEY',
         tier: 'ECO_FREE',
         isConfigured: () => !!process.env.GEMINI_API_KEY
@@ -54,47 +54,93 @@ const pickProvider = (tier) => {
 
 // ---------- Low-level callers (all return parsed JSON object) ----------
 
+const isModelUnavailableError = (err) => {
+    const status = err?.response?.status;
+    const raw = JSON.stringify(err?.response?.data || {}).toLowerCase();
+    return status === 404 || raw.includes('model_not_found') || raw.includes('not found') || raw.includes('no such model') || raw.includes('does not exist');
+};
+
+const enrichProviderError = (providerKey, err) => {
+    if (err?.sparkEnriched) return err;
+    const provider = PROVIDERS[providerKey] || { name: providerKey };
+    const status = err?.response?.status;
+    const data = err?.response?.data;
+    const detail = data?.error?.message || data?.error?.status || data?.error?.code || data?.message || (typeof data === 'string' ? data : '');
+    const detailText = detail || (data ? JSON.stringify(data).slice(0, 300) : '') || err?.message || 'unknown error';
+    const enriched = new Error(`${provider.name} failed${status ? ` (HTTP ${status})` : ''}: ${detailText}`);
+    enriched.sparkEnriched = true;
+    enriched.provider = providerKey;
+    enriched.status = status;
+    enriched.originalError = err;
+    return enriched;
+};
+
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+
 const callGemini = async (systemPrompt, userPrompt) => {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${process.env.GEMINI_API_KEY}`;
-    const res = await axios.post(url, {
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ parts: [{ text: userPrompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.8 }
-    }, { timeout: 60000 });
-    const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    return JSON.parse(text);
+    let lastErr = null;
+    for (const model of GEMINI_MODELS) {
+        try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
+            const res = await axios.post(url, {
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [{ parts: [{ text: userPrompt }] }],
+                generationConfig: { responseMimeType: 'application/json', temperature: 0.8 }
+            }, { timeout: 60000 });
+            const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+            return JSON.parse(text);
+        } catch (e) {
+            lastErr = e;
+            if (!isModelUnavailableError(e)) throw enrichProviderError('gemini', e);
+        }
+    }
+    throw enrichProviderError('gemini', lastErr);
 };
 
 const callGroq = async (systemPrompt, userPrompt) => {
-    const res = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-        model: 'llama-3.3-70b-versatile',
-        response_format: { type: 'json_object' },
-        temperature: 0.8,
-        messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-        ]
-    }, {
-        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 60000
-    });
-    return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+    let lastErr = null;
+    for (const model of GROQ_MODELS) {
+        try {
+            const res = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+                model,
+                response_format: { type: 'json_object' },
+                temperature: 0.8,
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt }
+                ]
+            }, {
+                headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+                timeout: 60000
+            });
+            return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+        } catch (e) {
+            lastErr = e;
+            if (!isModelUnavailableError(e)) throw enrichProviderError('groq', e);
+        }
+    }
+    throw enrichProviderError('groq', lastErr);
 };
 
 const callOpenAI = async (systemPrompt, userPrompt) => {
-    const res = await axios.post('https://api.openai.com/v1/chat/completions', {
-        model: 'gpt-4o-mini',
-        response_format: { type: 'json_object' },
-        temperature: 0.8,
-        messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-        ]
-    }, {
-        headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 60000
-    });
-    return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+    try {
+        const res = await axios.post('https://api.openai.com/v1/chat/completions', {
+            model: 'gpt-4o-mini',
+            response_format: { type: 'json_object' },
+            temperature: 0.8,
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt }
+            ]
+        }, {
+            headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+            timeout: 60000
+        });
+        return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+    } catch (e) {
+        throw enrichProviderError('openai', e);
+    }
 };
 
 const CALLERS = { gemini: callGemini, groq: callGroq, openai: callOpenAI };
@@ -118,8 +164,8 @@ const chatJSON = async (tier, systemPrompt, userPrompt) => {
             const data = await CALLERS[key](systemPrompt, userPrompt);
             return { data, provider: key };
         } catch (e) {
-            lastErr = e;
-            console.warn(`⚠️ Spark provider ${key} failed:`, e.response?.data?.error?.message || e.message);
+            lastErr = enrichProviderError(key, e);
+            console.warn(`⚠️ Spark provider ${lastErr.provider || key} failed:`, lastErr.message);
         }
     }
     const err = new Error(`All AI providers failed. Last error: ${lastErr?.message || 'unknown'}`);
