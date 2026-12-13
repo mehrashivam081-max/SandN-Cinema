@@ -153,7 +153,8 @@ app.use((req, res, next) => {
         '/api/qr-session',
         '/api/push',
         '/api/save-to-my-folder',
-        '/api/studio/'
+        '/api/studio/',
+        '/api/spark'
     ];
     
     const shouldSkip = skipRewrite.some(path => req.path.startsWith(path));
@@ -238,6 +239,9 @@ app.use('/uploads', express.static('uploads'));
 mongoose.connect(MONGO_URI)
     .then(() => console.log("✅ MongoDB Connected"))
     .catch(err => console.error("❌ DB Error:", err));
+
+const sparkRoutes = require('./spark/sparkRoutes');
+app.use('/api/spark', sparkRoutes);
 
 // ==========================================
 // 🚀 1. EMAIL API FUNCTION (Brevo)

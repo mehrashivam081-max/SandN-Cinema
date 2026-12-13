@@ -1,0 +1,72 @@
+const mongoose = require('mongoose');
+
+// ==========================================
+// ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio Engine (Phase 1)
+// Strictly isolated module — does NOT touch existing Snevio schemas.
+// ==========================================
+
+const sparkSceneSchema = new mongoose.Schema({
+    sceneNumber: { type: Number },
+    durationSec: { type: Number, default: 6 },
+    visualType: { type: String, default: 'CINEMATIC_BROLL' }, // CINEMATIC_BROLL | TEXT_CARD | FACE_SHOT | PRODUCT_SHOT
+    onScreenText: { type: String, default: '' },
+    voiceover: { type: String, default: '' },
+    visualPrompt: { type: String, default: '' },
+    status: { type: String, enum: ['pending', 'processing', 'done', 'failed'], default: 'pending' },
+    assetUrl: { type: String, default: '' }
+}, { _id: false });
+
+const sparkOptionSchema = new mongoose.Schema({
+    id: { type: String }, // 'A' | 'B'
+    label: { type: String, default: '' }, // 'Studio B2B' | 'Guest B2C'
+    concept: { type: String, default: '' },
+    whyItWorks: { type: String, default: '' },
+    hookLine: { type: String, default: '' }, // mandatory 3-second scroll-stopper
+    fullScript: { type: String, default: '' },
+    qualityScore: { type: Number, default: 0 },
+    criticNotes: { type: String, default: '' },
+    scenes: { type: [sparkSceneSchema], default: [] },
+    socialMediaKit: {
+        instagramReels: { type: Object, default: {} },   // hook, caption, hashtags, pinnedComment, cta
+        youtubeShorts: { type: Object, default: {} },    // titles[], description, tags[]
+        whatsappBroadcast: { type: Object, default: {} },// message
+        facebookLinkedIn: { type: Object, default: {} }, // post text
+        thumbnail: { type: Object, default: {} }         // headline, subtext
+    }
+}, { _id: false });
+
+const sparkProjectSchema = new mongoose.Schema({
+    title: { type: String, required: true },
+    mode: { type: String, enum: ['MARKETING_REEL', 'STORY_STUDIO', 'VIDEO_TRANSLATOR'], default: 'MARKETING_REEL' },
+    tier: { type: String, enum: ['ECO_FREE', 'PRO_PAID'], default: 'ECO_FREE' },
+    status: { type: String, enum: ['ACTIVE', 'COMPLETED', 'DELETED'], default: 'ACTIVE' },
+    createdBy: { type: String, default: '' }, // admin mobile/role
+
+    // 🧠 Persistent Project Bible — full memory/context until Completed/Deleted
+    projectBible: {
+        targetAudience: { type: String, default: 'Photography clients & event guests' },
+        language: { type: String, default: 'hinglish' }, // hinglish | hindi | english
+        tone: { type: String, default: 'premium emotional' },
+        familySafeRomanticMode: { type: Boolean, default: true },
+        characterName: { type: String, default: '' },
+        characterFaceUrl: { type: String, default: '' },
+        visualStyle: { type: String, default: 'Luxury Black & Gold cinematic' },
+        continuitySummary: { type: String, default: '' }
+    },
+
+    // Raw user input (story text, translator target lang, etc.)
+    inputText: { type: String, default: '' },
+    inputMeta: { type: Object, default: {} }, // e.g. { targetLanguage, videoUrl }
+
+    auditSummary: { type: String, default: '' }, // Writer AI's Snevio platform audit
+    options: { type: [sparkOptionSchema], default: [] },
+    approvedOptionId: { type: String, default: '' },
+    sceneQueue: { type: [sparkSceneSchema], default: [] },
+
+    // Provider usage metadata (no secrets)
+    lastProviders: { type: Object, default: {} }
+}, { timestamps: true });
+
+sparkProjectSchema.index({ status: 1, updatedAt: -1 });
+
+module.exports = mongoose.models.SparkProject || mongoose.model('SparkProject', sparkProjectSchema);
