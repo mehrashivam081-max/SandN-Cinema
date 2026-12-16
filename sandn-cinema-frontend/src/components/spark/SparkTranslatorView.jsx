@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import axios from 'axios';
 import SparkLaunchKit from './SparkLaunchKit';
+import SparkVoicePicker from './SparkVoicePicker';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 AI Video Translator
@@ -19,6 +20,7 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState('');
     const [localTranslation, setLocalTranslation] = useState(null);
+    const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
     const translation = localTranslation || project?.translation || {};
 
     if (!project) {
@@ -48,9 +50,12 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
                 const fd = new FormData();
                 fd.append('file', file);
                 fd.append('targetLanguage', targetLanguage);
+                if (voiceOpts.voice) fd.append('voice', voiceOpts.voice);
+                if (voiceOpts.rate) fd.append('rate', String(voiceOpts.rate));
+                if (voiceOpts.pitch) fd.append('pitch', String(voiceOpts.pitch));
                 res = await axios.post(`${sparkBase}/projects/${project._id}/translate-video`, fd, { headers: { ...auth(), 'Content-Type': 'multipart/form-data' } });
             } else {
-                res = await axios.post(`${sparkBase}/projects/${project._id}/translate-video`, { videoUrl: mediaUrl.trim(), audioUrl: mediaUrl.trim(), mediaUrl: mediaUrl.trim(), targetLanguage }, { headers: auth() });
+                res = await axios.post(`${sparkBase}/projects/${project._id}/translate-video`, { videoUrl: mediaUrl.trim(), audioUrl: mediaUrl.trim(), mediaUrl: mediaUrl.trim(), targetLanguage, ...voiceOpts }, { headers: auth() });
             }
             if (res.data.success) {
                 setLocalTranslation(res.data.data?.translation || null);
@@ -92,6 +97,10 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
                     <button onClick={translate} disabled={busy} style={{ padding: '12px 18px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '13px' }}>
                         {busy ? '⏳ Translating…' : '🚀 Translate Video'}
                     </button>
+                </div>
+                <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
+                    <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
+                    <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice for the dubbed MP3 — Edge Neural voices (free, studio-quality).</p>
                 </div>
                 {status && <div style={{ marginTop: '10px', color: status.startsWith('✅') ? '#7ee2a8' : status.startsWith('⚠️') ? '#ffb4b4' : GOLD, fontSize: '12px', fontWeight: 'bold' }}>{status}</div>}
             </div>

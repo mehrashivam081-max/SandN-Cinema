@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import SparkVoicePicker from './SparkVoicePicker';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 Scene Assets
@@ -14,6 +15,7 @@ const statusColor = { pending: '#f1c40f', processing: '#3498db', generating: '#3
 const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged }) => {
     const [busy, setBusy] = useState({}); // idx -> 'scene' | 'all'
     const [message, setMessage] = useState('');
+    const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
     const scenes = project?.sceneQueue || [];
     if (!scenes.length) return null;
 
@@ -23,7 +25,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged }) => {
     const renderScene = async (idx) => {
         setBusy(prev => ({ ...prev, [idx]: 'scene' }));
         try {
-            const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/render`, {}, { headers: auth() });
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/render`, voiceOpts, { headers: auth() });
             if (res.data.success) { flash(`✅ Scene ${idx + 1} ready`); await onChanged?.(); }
             else flash(res.data.message || 'Scene render failed', true);
         } catch (e) { flash(e.response?.data?.message || 'Scene render failed', true); }
@@ -33,7 +35,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged }) => {
     const renderAll = async () => {
         setBusy(prev => ({ ...prev, all: true }));
         try {
-            const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, {}, { headers: auth() });
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, voiceOpts, { headers: auth() });
             flash(res.data.message || 'Render all finished');
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Render all failed', true); }
@@ -51,6 +53,10 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged }) => {
                 <button onClick={renderAll} disabled={!!busy.all} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
                     {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
                 </button>
+            </div>
+            <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
+                <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
+                <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
             </div>
             {message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
 

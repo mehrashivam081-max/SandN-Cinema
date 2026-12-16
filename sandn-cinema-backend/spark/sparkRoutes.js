@@ -4,7 +4,7 @@ const multer = require('multer');
 const SparkProject = require('./sparkModels');
 const { runSparkPipeline } = require('./sparkAiRouter');
 const { getProviderStatus } = require('./sparkProviders');
-const { saveBuffer, transcribeAudio } = require('./sparkMedia');
+const { saveBuffer, transcribeAudio, NEURAL_VOICES } = require('./sparkMedia');
 const { renderSceneAssets } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
 
@@ -47,6 +47,19 @@ const imageExt = (mime = '') => (mime.includes('png') ? 'png' : mime.includes('w
 // GET /api/spark/providers/status — which AI keys are live (never exposes values)
 router.get('/providers/status', (req, res) => {
     res.json({ success: true, data: getProviderStatus() });
+});
+
+// GET /api/spark/voices — neural voice catalog + defaults for the voice pickers
+router.get('/voices', (req, res) => {
+    res.json({
+        success: true,
+        data: {
+            voices: NEURAL_VOICES,
+            defaultVoice: NEURAL_VOICES.find(v => v.default)?.voice || 'hi-IN-MadhurNeural',
+            rateRange: { min: -50, max: 50, step: 5 },
+            pitchRange: { min: -6, max: 6, step: 1 }
+        }
+    });
 });
 
 // GET /api/spark/projects — list non-deleted projects (active + completed history)
@@ -160,7 +173,10 @@ router.put('/projects/:id/approve', async (req, res) => {
                 imageUrl: cleanStr(s.imageUrl, 1000),
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
-                providerUsed: cleanStr(s.providerUsed, 200)
+                providerUsed: cleanStr(s.providerUsed, 200),
+                voice: cleanStr(s.voice, 80),
+                rate: Number(s.rate) || 0,
+                pitch: Number(s.pitch) || 0
             }));
         } else if (Array.isArray(approved.scenes) && approved.scenes.length) {
             project.sceneQueue = approved.scenes.map((s, i) => ({
@@ -288,17 +304,33 @@ const applySceneAssets = (scene, assets) => {
     if (!scene.assetUrl && scene.imageUrl) scene.assetUrl = scene.imageUrl;
 };
 
-// POST /api/spark/projects/:id/scenes/:sceneIndex/render
+// Extract { voice, rate, pitch, seed } render options from body (numbers/strings sanitized).
+const renderOptsFrom = (body = {}, scene = {}) => ({
+    voice: cleanStr(body.voice ?? scene.voice, 80), // '' → resolved from project language downstream
+    rate: Number(body.rate ?? scene.rate) || 0,
+    pitch: Number(body.pitch ?? scene.pitch) || 0,
+    seed: Number(body.seed) || 0
+});
+
+const persistVoiceOpts = (scene, opts) => {
+    if (opts.voice) scene.voice = opts.voice;
+    if (opts.rate) scene.rate = opts.rate;
+    if (opts.pitch) scene.pitch = opts.pitch;
+};
+
+// POST /api/spark/projects/:id/scenes/:sceneIndex/render  body: { voice, rate, pitch, seed }
 router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
     try {
         const project = await findProjectOr404(req, res); if (!project) return;
         const idx = Number(req.params.sceneIndex);
         const scene = project.sceneQueue?.[idx];
         if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        const opts = renderOptsFrom(req.body || {}, scene);
+        persistVoiceOpts(scene, opts);
         scene.status = 'generating';
         scene.errorMessage = '';
         await project.save();
-        const assets = await renderSceneAssets(project, scene, req);
+        const assets = await renderSceneAssets(project, scene, req, opts);
         applySceneAssets(scene, assets);
         await project.save();
         res.json({ success: assets.ok, message: assets.ok ? `Scene ${scene.sceneNumber || idx + 1} ready.` : `Scene render failed: ${assets.errorMessage}`, data: project });
@@ -308,20 +340,26 @@ router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
     }
 });
 
-// POST /api/spark/projects/:id/render-all
+// POST /api/spark/projects/:id/render-all  body: { voice, rate, pitch }
+// Sequential with delay + per-scene seeds so free image endpoints never hit concurrent rate limits.
 router.post('/projects/:id/render-all', async (req, res) => {
     try {
         const project = await findProjectOr404(req, res); if (!project) return;
         const queue = project.sceneQueue || [];
         if (!queue.length) return res.json({ success: false, message: 'No scenes to render.' });
+        const baseOpts = renderOptsFrom(req.body || {});
+        const batchSeed = Date.now() % 997;
         for (let i = 0; i < queue.length; i++) {
             const scene = queue[i];
+            const opts = { ...baseOpts, seed: batchSeed + i * 131 };
+            persistVoiceOpts(scene, opts);
             scene.status = 'generating';
             scene.errorMessage = '';
             await project.save();
-            const assets = await renderSceneAssets(project, scene, req);
+            const assets = await renderSceneAssets(project, scene, req, opts);
             applySceneAssets(scene, assets);
             await project.save();
+            if (i < queue.length - 1) await new Promise(r => setTimeout(r, 1500)); // polite delay between scenes
         }
         res.json({ success: true, message: `Rendered ${queue.length} scene(s).`, data: project });
     } catch (e) {
@@ -344,7 +382,12 @@ router.post('/projects/:id/translate-video', sparkUpload.any(), async (req, res)
         const file = firstFile(req);
         const mediaUrl = req.body?.videoUrl || req.body?.audioUrl || req.body?.mediaUrl || '';
         if (!file?.buffer && !mediaUrl) return res.json({ success: false, message: 'Upload a video/audio file or provide videoUrl/audioUrl.' });
-        const updated = await translateSparkVideo(project, { file, mediaUrl, targetLanguage, req });
+        const voiceOpts = {
+            voice: cleanStr(req.body?.voice, 80),
+            rate: Number(req.body?.rate) || 0,
+            pitch: Number(req.body?.pitch) || 0
+        };
+        const updated = await translateSparkVideo(project, { file, mediaUrl, targetLanguage, voiceOpts, req });
         res.json({ success: true, message: 'Video translated — subtitles + dubbed audio ready.', data: updated });
     } catch (e) {
         console.error('Spark translate-video error:', e.message);

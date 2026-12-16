@@ -17,7 +17,11 @@ const sparkSceneSchema = new mongoose.Schema({
     imageUrl: { type: String, default: '' },
     audioUrl: { type: String, default: '' },
     errorMessage: { type: String, default: '' },
-    providerUsed: { type: String, default: '' }
+    providerUsed: { type: String, default: '' },
+    // Phase 2.5 — neural voice settings for the voiceover
+    voice: { type: String, default: '' },   // e.g. hi-IN-MadhurNeural
+    rate: { type: Number, default: 0 },     // speech rate % (-50..+50), 0 = default
+    pitch: { type: Number, default: 0 }     // pitch semitones (-6..+6), 0 = default
 }, { _id: false });
 
 const sparkOptionSchema = new mongoose.Schema({

@@ -114,7 +114,7 @@ const localizedKitPrompt = async (translatedText, targetLanguage, tier) => {
 /**
  * Run the full translate-video pipeline and persist results on project.translation.
  */
-const translateSparkVideo = async (project, { file, mediaUrl, targetLanguage, req }) => {
+const translateSparkVideo = async (project, { file, mediaUrl, targetLanguage, voiceOpts = {}, req }) => {
     const target = TARGET_LANGUAGES.includes(String(targetLanguage || '').toLowerCase()) ? String(targetLanguage).toLowerCase() : 'hindi';
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
 
@@ -154,10 +154,13 @@ const translateSparkVideo = async (project, { file, mediaUrl, targetLanguage, re
 
     // 5) Dubbed voiceover MP3 (best-effort so subtitles still save if TTS fails)
     try {
-        const { buffer, provider } = await textToSpeech(translatedTranscript, { language: target, tier });
+        const { buffer, provider, voice } = await textToSpeech(translatedTranscript, {
+            language: target, tier,
+            voice: voiceOpts.voice || '', rate: voiceOpts.rate || 0, pitch: voiceOpts.pitch || 0
+        });
         const saved = await saveBuffer(buffer, { folder: 'spark/dubs', ext: 'mp3', contentType: 'audio/mpeg', req, filename: `dub-${project._id}` });
         project.translation.dubbedAudioUrl = saved.url;
-        project.translation.dubbedAudioProvider = provider;
+        project.translation.dubbedAudioProvider = `${provider}:${voice || ''}`;
     } catch (e) {
         project.translation.dubbedAudioUrl = '';
         project.translation.errorMessage = `Dubbed audio failed: ${e.message}`;

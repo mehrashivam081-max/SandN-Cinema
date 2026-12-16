@@ -44,6 +44,7 @@ const sanitize = (v, max = 80) => String(v || '').replace(/[^a-zA-Z0-9._-]/g, '_
 const extFromMime = (mime = '', filename = '') => {
     const m = String(mime).toLowerCase();
     if (m.includes('png')) return 'png';
+    if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
     if (m.includes('webp')) return 'webp';
     if (m.includes('gif')) return 'gif';
     if (m.includes('mp4')) return 'mp4';
@@ -152,26 +153,64 @@ const extractAudioFromVideo = (videoBuffer, mimeType = '', filename = 'video.mp4
     }
 });
 
-// ---------- Text-to-Speech ----------
+// ---------- Neural Text-to-Speech ----------
+// Eco: Microsoft Edge Neural TTS (free, studio-quality Indian voices, no key).
+// Pro: OpenAI TTS when OPENAI_API_KEY exists. Google TTS = absolute last resort.
 
-const ttsLanguageCode = (language = 'hinglish') => {
+const NEURAL_VOICES = [
+    { voice: 'hi-IN-MadhurNeural',  label: 'Hindi/Hinglish — Male (Deep & Warm)',   language: 'hindi',    gender: 'male',   default: true },
+    { voice: 'hi-IN-SwaraNeural',   label: 'Hindi/Hinglish — Female (Expressive)',  language: 'hindi',    gender: 'female' },
+    { voice: 'en-IN-PrabhatNeural', label: 'Indian English — Male',                language: 'english',  gender: 'male' },
+    { voice: 'en-IN-NeerjaNeural',  label: 'Indian English — Female',              language: 'english',  gender: 'female' },
+    { voice: 'mr-IN-ManoharNeural', label: 'Marathi — Male',                       language: 'marathi',  gender: 'male' },
+    { voice: 'mr-IN-AarohiNeural',  label: 'Marathi — Female',                     language: 'marathi',  gender: 'female' },
+    { voice: 'gu-IN-NiranjanNeural',label: 'Gujarati — Male',                      language: 'gujarati', gender: 'male' },
+    { voice: 'gu-IN-DhwaniNeural',  label: 'Gujarati — Female',                    language: 'gujarati', gender: 'female' },
+    { voice: 'ta-IN-ValluvarNeural',label: 'Tamil — Male',                         language: 'tamil',    gender: 'male' },
+    { voice: 'ta-IN-PallaviNeural', label: 'Tamil — Female',                       language: 'tamil',    gender: 'female' },
+    { voice: 'te-IN-MohanNeural',   label: 'Telugu — Male',                        language: 'telugu',   gender: 'male' },
+    { voice: 'te-IN-ShrutiNeural',  label: 'Telugu — Female',                      language: 'telugu',   gender: 'female' },
+    { voice: 'hi-IN-MadhurNeural',  label: 'Punjabi — Male (Hindi neural voice)',  language: 'punjabi',  gender: 'male' },
+    { voice: 'hi-IN-SwaraNeural',   label: 'Punjabi — Female (Hindi neural voice)',language: 'punjabi',  gender: 'female' },
+    { voice: 'es-ES-AlvaroNeural',  label: 'Spanish — Male',                       language: 'spanish',  gender: 'male' },
+    { voice: 'es-ES-ElviraNeural',  label: 'Spanish — Female',                     language: 'spanish',  gender: 'female' }
+];
+const VOICE_MAP = Object.fromEntries(NEURAL_VOICES.map(v => [v.voice, v]));
+const DEFAULT_VOICE = 'hi-IN-MadhurNeural';
+
+const normLanguage = (language = 'hinglish') => {
     const l = String(language || 'hinglish').toLowerCase();
-    if (l.includes('hinglish') || l.includes('hindi') || l === 'hi') return 'hi';
-    if (l.includes('english') || l === 'en') return 'en';
-    const map = { marathi: 'mr', gujarati: 'gu', tamil: 'ta', telugu: 'te', punjabi: 'pa', spanish: 'es' };
-    return map[l] || 'en';
+    if (l.includes('hinglish') || l.includes('hindi') || l === 'hi') return 'hindi';
+    if (l.includes('english') || l === 'en') return 'english';
+    for (const k of ['marathi', 'gujarati', 'tamil', 'telugu', 'punjabi', 'spanish']) {
+        if (l.includes(k)) return k;
+    }
+    return 'hindi';
 };
 
-const streamVoiceFor = (language = 'hinglish') => {
-    const l = String(language || 'hinglish').toLowerCase();
-    if (l.includes('spanish') || l === 'es') return 'es-ES-ElviraNeural';
-    if (l.includes('tamil') || l === 'ta') return 'ta-IN-PallaviNeural';
-    if (l.includes('telugu') || l === 'te') return 'te-IN-ShrutiNeural';
-    if (l.includes('gujarati') || l === 'gu') return 'gu-IN-DhwaniNeural';
-    if (l.includes('punjabi') || l === 'pa') return 'pa-IN-VaaniNeural';
-    if (l.includes('marathi') || l === 'mr') return 'mr-IN-AaravNeural';
-    if (l.includes('english') || l === 'en') return 'en-US-JennyNeural';
-    return 'hi-IN-AaravNeural'; // hindi + hinglish
+const resolveVoice = (voice, language) => {
+    if (voice && VOICE_MAP[voice]) return voice;
+    const lang = normLanguage(language);
+    const match = NEURAL_VOICES.find(v => v.language === lang && v.gender === 'male')
+        || NEURAL_VOICES.find(v => v.language === lang)
+        || VOICE_MAP[DEFAULT_VOICE];
+    return match.voice;
+};
+
+// rate: percent integer (-50..+50), 0/empty = default. Accepts SSML strings too.
+const normRate = (rate) => {
+    if (rate === undefined || rate === null || rate === '' || Number(rate) === 0) return 'default';
+    if (typeof rate === 'string' && /%|st|Hz/.test(rate)) return rate.slice(0, 12);
+    const n = Math.max(-60, Math.min(60, Math.round(Number(rate) || 0)));
+    return n === 0 ? 'default' : `${n > 0 ? '+' : ''}${n}%`;
+};
+
+// pitch: semitone integer (-6..+6), 0/empty = default. Accepts SSML strings too.
+const normPitch = (pitch) => {
+    if (pitch === undefined || pitch === null || pitch === '' || Number(pitch) === 0) return 'default';
+    if (typeof pitch === 'string' && /%|st|Hz/.test(pitch)) return pitch.slice(0, 12);
+    const n = Math.max(-8, Math.min(8, Math.round(Number(pitch) || 0)));
+    return n === 0 ? 'default' : `${n > 0 ? '+' : ''}${n}st`;
 };
 
 const chunkText = (text, size = 160) => {
@@ -203,6 +242,14 @@ const openAiTts = async (text, language) => {
     return Buffer.from(res.data);
 };
 
+const ttsLanguageCode = (language = 'hinglish') => {
+    const l = String(language || 'hinglish').toLowerCase();
+    if (l.includes('hinglish') || l.includes('hindi') || l === 'hi') return 'hi';
+    if (l.includes('english') || l === 'en') return 'en';
+    const map = { marathi: 'mr', gujarati: 'gu', tamil: 'ta', telugu: 'te', punjabi: 'pa', spanish: 'es' };
+    return map[l] || 'en';
+};
+
 const googleTts = async (text, language) => {
     const tl = ttsLanguageCode(language);
     const chunks = chunkText(text, 160);
@@ -221,30 +268,57 @@ const googleTts = async (text, language) => {
     return Buffer.concat(parts);
 };
 
-const streamElementsTts = async (text, language) => {
-    const voice = streamVoiceFor(language);
-    const res = await axios.get(`https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(String(text || '').slice(0, 3000))}`, {
-        responseType: 'arraybuffer',
-        timeout: 45000
-    });
-    if (res.status !== 200 || !res.data || !res.data.length) throw new Error(`StreamElements TTS HTTP ${res.status}`);
-    return Buffer.from(res.data);
+// Microsoft Edge Neural TTS — free studio-quality voices, no API key.
+const edgeNeuralTts = async (text, voice, rate, pitch) => {
+    let MsEdgeTTS, OUTPUT_FORMAT;
+    try {
+        ({ MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts'));
+    } catch (e) {
+        throw new Error('msedge-tts package is not installed on the server');
+    }
+    const chunks = chunkText(text, 800);
+    if (!chunks.length) throw new Error('Empty text for TTS');
+    const parts = [];
+    for (const chunk of chunks.slice(0, 20)) {
+        const tts = new MsEdgeTTS();
+        try {
+            await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+            const { audioStream } = tts.toStream(chunk, { rate: normRate(rate), pitch: normPitch(pitch) });
+            const buf = await Promise.race([
+                (async () => {
+                    const collected = [];
+                    for await (const c of audioStream) collected.push(Buffer.from(c));
+                    return Buffer.concat(collected);
+                })(),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('Edge TTS timed out')), 60000))
+            ]);
+            if (!buf.length) throw new Error('Edge TTS returned empty audio');
+            parts.push(buf);
+        } finally {
+            try { tts.close(); } catch (e) { /* ignore */ }
+        }
+    }
+    return Buffer.concat(parts);
 };
 
 /**
  * Generate an MP3 voiceover buffer.
- * Pro tier prefers OpenAI TTS, then falls back to free Eco TTS.
+ * Pro tier prefers OpenAI TTS; all tiers use Edge Neural voices (free);
+ * Google Translate TTS is the absolute last-resort fallback.
+ * Returns { buffer, provider, voice }.
  */
-const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE' } = {}) => {
+const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', voice = '', rate = 0, pitch = 0 } = {}) => {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (!clean) throw new Error('Voiceover text is empty.');
+    const resolvedVoice = resolveVoice(voice, language);
+
     if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
-        try { return { buffer: await openAiTts(clean, language), provider: 'openai-tts' }; }
-        catch (e) { console.warn('⚠️ Spark OpenAI TTS failed, using Eco TTS:', e.response?.data?.error?.message || e.message); }
+        try { return { buffer: await openAiTts(clean, language), provider: 'openai-tts', voice: resolvedVoice }; }
+        catch (e) { console.warn('⚠️ Spark OpenAI TTS failed, using Edge neural voice:', e.response?.data?.error?.message || e.message); }
     }
-    try { return { buffer: await googleTts(clean, language), provider: 'google-tts' }; }
-    catch (e) { console.warn('⚠️ Spark Google TTS failed, trying StreamElements:', e.message); }
-    try { return { buffer: await streamElementsTts(clean, language), provider: 'streamelements-tts' }; }
+    try { return { buffer: await edgeNeuralTts(clean, resolvedVoice, rate, pitch), provider: 'edge-neural-tts', voice: resolvedVoice }; }
+    catch (e) { console.warn(`⚠️ Spark Edge TTS (${resolvedVoice}) failed, using Google TTS last resort:`, e.message); }
+    try { return { buffer: await googleTts(clean, language), provider: 'google-tts-legacy', voice: resolvedVoice }; }
     catch (e) { throw new Error(`Text-to-speech failed: ${e.message}`); }
 };
 
@@ -279,10 +353,36 @@ const openAiImage = async (prompt) => {
     return Buffer.from(b64, 'base64');
 };
 
+// Discover image-capable Gemini models once (cached) so we never hard-fail on a renamed model.
+let geminiImageModelsCache = null;
+const geminiImageCandidates = async () => {
+    if (geminiImageModelsCache) return geminiImageModelsCache;
+    const fallback = ['gemini-2.5-flash-image', 'gemini-2.0-flash-image', 'gemini-2.0-flash-preview-image-generation'];
+    if (!process.env.GEMINI_API_KEY) {
+        geminiImageModelsCache = [];
+        return [];
+    }
+    try {
+        const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}&pageSize=200`, { timeout: 30000 });
+        const names = (res.data?.models || [])
+            .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+            .map(m => String(m.name || '').replace(/^models\//, ''))
+            .filter(n => /image/i.test(n));
+        names.sort((a, b) => Number(b.includes('flash')) - Number(a.includes('flash')) || a.localeCompare(b));
+        geminiImageModelsCache = names.length ? names.slice(0, 6) : fallback;
+        console.log(`🎨 Spark Gemini image candidates: ${geminiImageModelsCache.join(', ')}`);
+    } catch (e) {
+        console.warn('⚠️ Spark Gemini image model discovery failed:', e.response?.status || e.message);
+        geminiImageModelsCache = fallback;
+    }
+    return geminiImageModelsCache;
+};
+
 const geminiImage = async (prompt) => {
-    const models = ['gemini-2.5-flash-image', 'gemini-2.0-flash-image'];
+    const candidates = await geminiImageCandidates();
+    if (!candidates.length) throw new Error('GEMINI_API_KEY not configured');
     let lastErr = null;
-    for (const model of models) {
+    for (const model of candidates) {
         try {
             const res = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
                 contents: [{ parts: [{ text: prompt }] }],
@@ -295,7 +395,7 @@ const geminiImage = async (prompt) => {
             return Buffer.from(data.data, 'base64');
         } catch (e) {
             lastErr = e;
-            if (!/404|not found|model/i.test(`${e.response?.status || ''} ${e.message || ''}`)) break;
+            console.warn(`⚠️ Spark Gemini image model "${model}" failed:`, e.response?.data?.error?.message || e.message);
         }
     }
     throw lastErr || new Error('Gemini image generation failed');
@@ -315,20 +415,65 @@ const imagenImage = async (prompt) => {
 const pollinationsUrl = (prompt, seed = 1) =>
     `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 1200))}?width=720&height=1280&seed=${seed}&nologo=true&model=flux&enhance=false`;
 
+// Download Pollinations output as real bytes, validate it's a genuine image
+// (not the rate-limit "bee" placeholder), retry with backoff, then persist to S3.
+const IMAGE_MAGIC = [
+    [0x89, 0x50, 0x4e, 0x47], // PNG
+    [0xff, 0xd8, 0xff],       // JPEG
+    [0x47, 0x49, 0x46, 0x38], // GIF
+    [0x52, 0x49, 0x46, 0x46]  // RIFF/WEBP
+];
+const fetchPollinationsImage = async (prompt, seed) => {
+    const url = pollinationsUrl(prompt, seed);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const res = await axios.get(url, {
+                responseType: 'arraybuffer',
+                timeout: 90000,
+                maxContentLength: 40 * 1024 * 1024,
+                validateStatus: s => s < 500
+            });
+            const contentType = String(res.headers['content-type'] || '');
+            const buf = Buffer.from(res.data || []);
+            if (res.status === 429 || res.status >= 500) throw new Error(`Pollinations HTTP ${res.status}`);
+            if (!contentType.startsWith('image/')) throw new Error(`Pollinations returned non-image (${contentType || 'unknown'}, HTTP ${res.status})`);
+            const magicOk = IMAGE_MAGIC.some(sig => buf.length >= sig.length && sig.every((b, i) => buf[i] === b));
+            if (!magicOk || buf.length < 12000) {
+                throw new Error(`Pollinations image failed validation (${buf.length} bytes, ${contentType}) — possible rate-limit placeholder`);
+            }
+            return { buffer: buf, contentType };
+        } catch (e) {
+            lastErr = e;
+            console.warn(`⚠️ Spark Pollinations attempt ${attempt + 1}/3 failed:`, e.message);
+            await new Promise(r => setTimeout(r, 1600 * (attempt + 1)));
+        }
+    }
+    throw lastErr || new Error('Pollinations image fetch failed');
+};
+
 /**
- * Generate (or return) a 9:16 scene visual.
- * Pro: OpenAI gpt-image-1 -> Eco fallback. Eco: Gemini image -> Imagen -> Pollinations URL.
+ * Generate a 9:16 scene visual and ALWAYS persist it (S3 spark/scenes or local).
+ * Pro: OpenAI gpt-image-1 -> Eco fallback. Eco: Gemini image -> Imagen -> Pollinations (downloaded bytes).
+ * opts: { seed } — deterministic per-scene seed for rate-limit-safe batches.
  */
-const generateSceneImage = async (project, scene = {}, req) => {
+const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
     const prompt = buildVisualPrompt(project, scene);
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
-    const seed = (Number(scene.sceneNumber) || 1) * 7919 + Date.now() % 1000;
+    const seed = Number(opts.seed) || ((Number(scene.sceneNumber) || 1) * 7919 + (Date.now() % 997));
+    const saveImage = async (buffer, contentType = 'image/png', providerUsed = '') => {
+        const saved = await saveBuffer(buffer, { folder: 'spark/scenes', ext: extFromMime(contentType, ''), contentType, req, filename: `scene-${scene.sceneNumber || 'x'}` });
+        return { imageUrl: saved.url, providerUsed, storage: saved.provider };
+    };
+
+    if (!process.env.GEMINI_API_KEY) {
+        console.info('ℹ️ Spark image: GEMINI_API_KEY not set — skipping Gemini/Imagen, using Pollinations fallback.');
+    }
 
     if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
         try {
             const buffer = await openAiImage(prompt);
-            const saved = await saveBuffer(buffer, { folder: 'spark/images', ext: 'png', contentType: 'image/png', req, filename: `scene-${scene.sceneNumber || 'x'}` });
-            return { imageUrl: saved.url, providerUsed: 'openai-image', storage: saved.provider };
+            return await saveImage(buffer, 'image/png', 'openai-image');
         } catch (e) {
             console.warn('⚠️ Spark OpenAI image failed, using Eco image:', e.response?.data?.error?.message || e.message);
         }
@@ -337,33 +482,36 @@ const generateSceneImage = async (project, scene = {}, req) => {
     if (process.env.GEMINI_API_KEY) {
         try {
             const buffer = await geminiImage(prompt);
-            const saved = await saveBuffer(buffer, { folder: 'spark/images', ext: 'png', contentType: 'image/png', req, filename: `scene-${scene.sceneNumber || 'x'}` });
-            return { imageUrl: saved.url, providerUsed: 'gemini-image', storage: saved.provider };
+            return await saveImage(buffer, 'image/png', 'gemini-image');
         } catch (e) {
-            console.warn('⚠️ Spark Gemini image failed, trying Imagen:', e.response?.data?.error?.message || e.message);
+            console.warn('⚠️ Spark Gemini image chain failed, trying Imagen:', e.message);
             try {
                 const buffer = await imagenImage(prompt);
-                const saved = await saveBuffer(buffer, { folder: 'spark/images', ext: 'png', contentType: 'image/png', req, filename: `scene-${scene.sceneNumber || 'x'}` });
-                return { imageUrl: saved.url, providerUsed: 'imagen', storage: saved.provider };
+                return await saveImage(buffer, 'image/png', 'imagen');
             } catch (e2) {
-                console.warn('⚠️ Spark Imagen failed, using Pollinations:', e2.response?.data?.error?.message || e2.message);
+                console.warn('⚠️ Spark Imagen failed, using Pollinations fallback:', e2.response?.data?.error?.message || e2.message);
             }
         }
     }
 
-    return { imageUrl: pollinationsUrl(prompt, seed), providerUsed: 'pollinations', storage: 'REMOTE_URL' };
+    const img = await fetchPollinationsImage(prompt, seed);
+    return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
 };
 
 /**
  * Generate (or return) a scene voiceover MP3.
+ * opts/scene may carry { voice, rate, pitch } for the neural voice engine.
  */
-const generateSceneAudio = async (project, scene = {}, req) => {
+const generateSceneAudio = async (project, scene = {}, req, opts = {}) => {
     const text = scene.voiceover || scene.onScreenText || '';
     const language = project.projectBible?.language || 'hinglish';
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
-    const { buffer, provider } = await textToSpeech(text, { language, tier });
+    const voice = opts.voice ?? scene.voice ?? '';
+    const rate = opts.rate ?? scene.rate ?? 0;
+    const pitch = opts.pitch ?? scene.pitch ?? 0;
+    const { buffer, provider, voice: usedVoice } = await textToSpeech(text, { language, tier, voice, rate, pitch });
     const saved = await saveBuffer(buffer, { folder: 'spark/audio', ext: 'mp3', contentType: 'audio/mpeg', req, filename: `voiceover-${scene.sceneNumber || 'x'}` });
-    return { audioUrl: saved.url, providerUsed: provider, storage: saved.provider };
+    return { audioUrl: saved.url, providerUsed: `${provider}:${usedVoice || resolveVoice(voice, language)}`, storage: saved.provider };
 };
 
 module.exports = {
@@ -374,5 +522,9 @@ module.exports = {
     generateSceneImage,
     generateSceneAudio,
     buildVisualPrompt,
-    hasS3
+    hasS3,
+    NEURAL_VOICES,
+    resolveVoice,
+    normRate,
+    normPitch
 };

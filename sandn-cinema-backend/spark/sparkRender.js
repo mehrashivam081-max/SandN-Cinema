@@ -5,7 +5,7 @@ const { generateSceneImage, generateSceneAudio } = require('./sparkMedia');
 // Combines Project Bible + scene prompt -> 9:16 image + MP3 voiceover.
 // ==========================================
 
-const renderSceneAssets = async (project, scene = {}, req) => {
+const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
     const errors = [];
     let imageUrl = scene.imageUrl || '';
     let audioUrl = scene.audioUrl || '';
@@ -14,7 +14,7 @@ const renderSceneAssets = async (project, scene = {}, req) => {
 
     if (!imageUrl) {
         try {
-            const img = await generateSceneImage(project, scene, req);
+            const img = await generateSceneImage(project, scene, req, { seed: opts.seed });
             imageUrl = img.imageUrl || '';
             imageProvider = img.providerUsed || '';
         } catch (e) {
@@ -24,7 +24,7 @@ const renderSceneAssets = async (project, scene = {}, req) => {
 
     if (!audioUrl) {
         try {
-            const aud = await generateSceneAudio(project, scene, req);
+            const aud = await generateSceneAudio(project, scene, req, { voice: opts.voice, rate: opts.rate, pitch: opts.pitch });
             audioUrl = aud.audioUrl || '';
             audioProvider = aud.providerUsed || '';
         } catch (e) {
