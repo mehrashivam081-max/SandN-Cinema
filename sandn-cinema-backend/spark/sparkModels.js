@@ -74,6 +74,19 @@ const sparkProjectSchema = new mongoose.Schema({
     // Provider usage metadata (no secrets)
     lastProviders: { type: Object, default: {} },
 
+    // Phase 3 — async MP4 export job state (reel stitch / dubbed video)
+    exportJob: {
+        status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED'], default: 'IDLE' },
+        progress: { type: Number, default: 0 },
+        stage: { type: String, default: '' },
+        videoUrl: { type: String, default: '' },
+        srtUrl: { type: String, default: '' },
+        durationSec: { type: Number, default: 0 },
+        settings: { type: Object, default: {} },
+        errorMessage: { type: String, default: '' },
+        updatedAt: { type: Date, default: null }
+    },
+
     // Phase 2 — AI Video Translator output (original/translated transcript, subtitles, dub, kit)
     translation: {
         sourceLanguage: { type: String, default: '' },

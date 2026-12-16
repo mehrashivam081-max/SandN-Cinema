@@ -9,6 +9,7 @@ const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES } = require('./sparkMedia');
 const { renderSceneAssets } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
+const { renderReelExport, exportDubbedMp4 } = require('./sparkVideoEngine');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Protected Admin Routes (/api/spark)
@@ -602,5 +603,106 @@ router.post('/projects/:id/translate-video', sparkUpload.any(), async (req, res)
         res.status(500).json({ success: false, message: `Translation failed: ${e.message}` });
     }
 });
+
+// ---------- Phase 3: FFmpeg MP4 export ----------
+
+const EXPORT_JOB_IDLE = { status: 'IDLE', progress: 0, stage: '', videoUrl: '', srtUrl: '', durationSec: 0, settings: {}, errorMessage: '', updatedAt: null };
+
+const setExportJob = (projectId, $set) =>
+    SparkProject.findByIdAndUpdate(projectId, { $set: { ...$set, 'exportJob.updatedAt': new Date() } });
+
+// POST /api/spark/projects/:id/export — kick off async FFmpeg render (202 Accepted)
+router.post('/projects/:id/export', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        if (project.exportJob?.status === 'RENDERING') {
+            return res.json({ success: false, message: 'An export is already rendering for this project.', data: project });
+        }
+        const body = req.body || {};
+        const settings = {
+            resolution: ['720p', '1080p', 'auto'].includes(body.resolution) ? body.resolution : 'auto',
+            kenBurns: body.kenBurns !== false,
+            captions: !!body.captions,
+            captionPosition: body.captionPosition === 'center' ? 'center' : 'bottom',
+            bgmUrl: cleanStr(body.bgmUrl, 1000),
+            bgmVolume: Math.min(0.6, Math.max(0.02, Number(body.bgmVolume) || 0.15))
+        };
+
+        await setExportJob(project._id, {
+            'exportJob.status': 'RENDERING', 'exportJob.progress': 0,
+            'exportJob.stage': 'Starting export…', 'exportJob.videoUrl': '', 'exportJob.srtUrl': '',
+            'exportJob.durationSec': 0, 'exportJob.settings': settings, 'exportJob.errorMessage': ''
+        });
+
+        // Background job — all progress via atomic $set (no VersionError, survives client disconnect).
+        setImmediate(async () => {
+            const report = (stage, pct) => setExportJob(project._id, { 'exportJob.stage': stage, 'exportJob.progress': Math.max(0, Math.min(100, Math.round(pct))) }).catch(() => {});
+            try {
+                const isTranslator = project.mode === 'VIDEO_TRANSLATOR';
+                const result = isTranslator
+                    ? await exportDubbedMp4(project, settings, report, req)
+                    : await renderReelExport(project, settings, report, req);
+                await setExportJob(project._id, {
+                    'exportJob.status': 'READY', 'exportJob.progress': 100, 'exportJob.stage': 'Export ready',
+                    'exportJob.videoUrl': result.videoUrl, 'exportJob.srtUrl': result.srtUrl || '',
+                    'exportJob.durationSec': result.durationSec || 0, 'exportJob.errorMessage': ''
+                });
+                console.log(`🎬 Spark export READY for project ${project._id} (${result.resolution || 'source'})`);
+            } catch (e) {
+                console.error('Spark export job failed:', e.message);
+                await setExportJob(project._id, {
+                    'exportJob.status': 'FAILED', 'exportJob.stage': 'Export failed',
+                    'exportJob.errorMessage': String(e.message || e).slice(0, 600)
+                }).catch(() => {});
+            }
+        });
+
+        const updated = await SparkProject.findById(project._id).lean();
+        res.status(202).json({ success: true, message: 'Export started — polling export-status for progress.', data: updated });
+    } catch (e) {
+        console.error('Spark export start error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to start export: ${e.message}` });
+    }
+});
+
+// GET /api/spark/projects/:id/export-status — lightweight job polling
+router.get('/projects/:id/export-status', async (req, res) => {
+    try {
+        const project = await SparkProject.findById(req.params.id).select('exportJob mode').lean();
+        if (!project) return res.json({ success: false, message: 'Project not found.' });
+        res.json({ success: true, data: { mode: project.mode, exportJob: project.exportJob || EXPORT_JOB_IDLE } });
+    } catch (e) {
+        console.error('Spark export-status error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to read export status.' });
+    }
+});
+
+// POST /api/spark/projects/:id/upload-bgm — optional background music -> S3 spark/bgm/
+router.post('/projects/:id/upload-bgm', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Audio file is required (field: file).' });
+        const mime = file.mimetype || '';
+        if (!mime.startsWith('audio/') && !/\.(mp3|wav|m4a|ogg|aac)$/i.test(file.originalname || '')) {
+            return res.json({ success: false, message: 'Only audio files are allowed for BGM (mp3/wav/m4a).' });
+        }
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/bgm', ext: extFromAudioName(file.originalname, mime), contentType: mime || 'audio/mpeg', req, filename: file.originalname });
+        res.json({ success: true, message: 'BGM uploaded.', data: { bgmUrl: saved.url, filename: file.originalname } });
+    } catch (e) {
+        console.error('Spark BGM upload error:', e.message);
+        res.status(500).json({ success: false, message: `BGM upload failed: ${e.message}` });
+    }
+});
+
+const extFromAudioName = (filename = '', mime = '') => {
+    const m = String(mime).toLowerCase();
+    if (m.includes('wav')) return 'wav';
+    if (m.includes('m4a') || m.includes('mp4a') || m.includes('aac')) return 'm4a';
+    if (m.includes('ogg')) return 'ogg';
+    if (m.includes('mpeg') || m.includes('mp3')) return 'mp3';
+    const ext = path.extname(filename || '').replace('.', '').toLowerCase();
+    return /^[a-z0-9]{2,5}$/.test(ext) ? ext : 'mp3';
+};
 
 module.exports = router;

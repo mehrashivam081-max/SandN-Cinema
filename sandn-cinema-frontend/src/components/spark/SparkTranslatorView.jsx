@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import axios from 'axios';
 import SparkLaunchKit from './SparkLaunchKit';
 import SparkVoicePicker from './SparkVoicePicker';
+import SparkExportPanel from './SparkExportPanel';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -142,6 +143,9 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
                         )}
                         {translation.errorMessage && <span style={{ color: '#ffb4b4', fontSize: '11px' }}>{translation.errorMessage}</span>}
                     </div>
+
+                    {/* Phase 3 — dubbed MP4 export */}
+                    <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} isTranslator={true} />
 
                     {translation.socialKit && Object.keys(translation.socialKit).length > 0 && (
                         <SparkLaunchKit options={[{ id: 'T', label: `Translated Launch Kit (${targetLanguage})`, hookLine: translation.translatedTranscript?.slice(0, 120), socialMediaKit: translation.socialKit }]} />

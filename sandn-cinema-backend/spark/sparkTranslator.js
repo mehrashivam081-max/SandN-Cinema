@@ -124,6 +124,20 @@ const translateSparkVideo = async (project, { file, mediaUrl, targetLanguage, vo
     const media = await resolveAudioBuffer({ file, mediaUrl });
     if (media.wasVideo) project.inputMeta = { ...(project.inputMeta || {}), sourceType: 'video' };
 
+    // 1b) Persist the SOURCE VIDEO url — required later by the Phase 3 dubbed-MP4 export.
+    try {
+        if (file?.buffer && isVideoLike(file.mimetype, file.originalname)) {
+            const vidExt = /webm/i.test(file.mimetype || '') ? 'webm' : /quicktime|mov/i.test(file.mimetype || '') ? 'mov' : 'mp4';
+            const saved = await saveBuffer(file.buffer, { folder: 'spark/sources', ext: vidExt, contentType: file.mimetype || 'video/mp4', req, filename: file.originalname });
+            project.inputMeta = { ...(project.inputMeta || {}), sourceVideoUrl: saved.url };
+        } else if (mediaUrl) {
+            const cleanUrl = String(mediaUrl).split('?')[0];
+            if (isVideoLike('', cleanUrl)) project.inputMeta = { ...(project.inputMeta || {}), sourceVideoUrl: mediaUrl };
+        }
+    } catch (e) {
+        console.warn('⚠️ Spark source video persist failed (dubbed MP4 export may be unavailable):', e.message);
+    }
+
     // 2) Whisper transcription with timestamps
     const whisper = await transcribeAudio(media.buffer, media.mimeType, media.filename);
     const originalSegments = ensureTimedSegments(whisper.segments, whisper.transcript);

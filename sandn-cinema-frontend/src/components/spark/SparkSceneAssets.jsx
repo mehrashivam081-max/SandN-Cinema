@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import SparkVoicePicker from './SparkVoicePicker';
 import SparkBrandAssetsModal from './SparkBrandAssetsModal';
+import SparkExportPanel from './SparkExportPanel';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -321,6 +322,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     </div>
                 </div>
             )}
+
+            {/* ===== Phase 3: MP4 Export Studio ===== */}
+            <div style={{ marginTop: '16px' }}>
+                <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} isTranslator={false} />
+            </div>
 
             {/* ===== Brand Asset Library modal ===== */}
             {brandModal !== null && (
