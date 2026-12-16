@@ -331,7 +331,7 @@ router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
         const idx = Number(req.params.sceneIndex);
         const scene = project.sceneQueue?.[idx];
         if (!scene) return res.json({ success: false, message: 'Scene not found.' });
-        const opts = renderOptsFrom(req.body || {}, scene);
+        const opts = { ...renderOptsFrom(req.body || {}, scene), forceAudio: true }; // Re-render always regenerates TTS
         persistVoiceOpts(scene, opts);
         scene.status = 'generating';
         scene.errorMessage = '';

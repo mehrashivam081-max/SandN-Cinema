@@ -22,10 +22,11 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
         }
     }
 
-    if (!audioUrl) {
+    // forceAudio (explicit Re-render) always regenerates fresh TTS — never reuses cached audio.
+    if (!audioUrl || opts.forceAudio) {
         try {
             const aud = await generateSceneAudio(project, scene, req, { voice: opts.voice, rate: opts.rate, pitch: opts.pitch });
-            audioUrl = aud.audioUrl || '';
+            audioUrl = aud.audioUrl || audioUrl;
             audioProvider = aud.providerUsed || '';
         } catch (e) {
             errors.push(`audio: ${e.message}`);

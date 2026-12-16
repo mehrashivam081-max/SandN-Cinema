@@ -329,6 +329,9 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
 
 // ---------- Scene visual generation ----------
 
+// Enforced on EVERY image provider so free models never drift into glamour/collage outputs.
+const IMAGE_STYLE_SUFFIX = 'family-safe, modest clothing, photorealistic editorial photography, single full-bleed 9:16 vertical frame, no split screen, no collage, no watermark';
+
 const buildVisualPrompt = (project, scene = {}) => {
     const b = project.projectBible || {};
     const parts = [
@@ -338,9 +341,10 @@ const buildVisualPrompt = (project, scene = {}) => {
         b.continuitySummary ? `Continuity memory: ${b.continuitySummary}` : '',
         b.familySafeRomanticMode === false ? '' : 'Family-safe PG romantic emotion, tasteful cinematic moment, no explicit content',
         `Scene ${scene.sceneNumber || ''}: ${scene.visualPrompt || scene.onScreenText || scene.voiceover || 'cinematic b-roll'}`,
-        'Vertical 9:16 reel composition, photorealistic, premium event photography, no watermark, no embedded text'
+        'Vertical 9:16 reel composition, premium event photography, no watermark, no embedded text'
     ];
-    return parts.filter(Boolean).join('. ').replace(/\s+/g, ' ').trim().slice(0, 1800);
+    const base = parts.filter(Boolean).join('. ').replace(/\s+/g, ' ').trim().slice(0, 1400);
+    return `${base}, ${IMAGE_STYLE_SUFFIX}`;
 };
 
 const openAiImage = async (prompt) => {
@@ -417,33 +421,50 @@ const imagenImage = async (prompt) => {
     return Buffer.from(b64, 'base64');
 };
 
-// Hugging Face Inference — FLUX.1-schnell, primary Eco image provider when HF_TOKEN is set.
+// Hugging Face Inference — FLUX.1-schnell primary, SDXL fallback. Eco image provider when HF_TOKEN is set.
+const HF_IMAGE_MODELS = ['black-forest-labs/FLUX.1-schnell', 'stabilityai/stable-diffusion-xl-base-1.0'];
 const hfImage = async (prompt) => {
-    if (!process.env.HF_TOKEN) throw new Error('HF_TOKEN not configured');
-    const inputs = `${prompt}, single full-bleed vertical 9:16 cinematic frame, photorealistic, no collage, no split screen, no text, no watermark`;
-    const res = await axios.post('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
-        { inputs, parameters: { width: 768, height: 1344 } },
-        {
-            headers: { Authorization: `Bearer ${process.env.HF_TOKEN}` },
-            responseType: 'arraybuffer',
-            timeout: 120000,
-            validateStatus: s => s < 500
-        });
-    const contentType = String(res.headers['content-type'] || '');
-    if (!contentType.startsWith('image/')) {
-        let detail = `HTTP ${res.status}`;
-        try { detail = JSON.parse(Buffer.from(res.data).toString('utf8'))?.error || detail; } catch (e) { /* non-JSON error body */ }
-        throw new Error(`Hugging Face image failed: ${detail}`);
+    if (!process.env.HF_TOKEN) {
+        const err = new Error('HF_TOKEN not set');
+        err.code = 'HF_NO_TOKEN';
+        throw err;
     }
-    const buf = Buffer.from(res.data);
-    if (buf.length < 5000) throw new Error('Hugging Face image failed validation (too small)');
-    return { buffer: buf, contentType: contentType.split(';')[0] };
+    const inputs = String(prompt || '').slice(0, 1900);
+    let lastErr = null;
+    for (const model of HF_IMAGE_MODELS) {
+        try {
+            const res = await axios.post(`https://router.huggingface.co/hf-inference/models/${model}`,
+                { inputs, parameters: { width: 768, height: 1344 } },
+                {
+                    headers: { Authorization: `Bearer ${process.env.HF_TOKEN}` },
+                    responseType: 'arraybuffer',
+                    timeout: 120000,
+                    validateStatus: s => s < 500
+                });
+            const contentType = String(res.headers['content-type'] || '');
+            if (!contentType.startsWith('image/')) {
+                let detail = `HTTP ${res.status}`;
+                try { detail = JSON.parse(Buffer.from(res.data).toString('utf8'))?.error || detail; } catch (e) { /* non-JSON error body */ }
+                throw new Error(`HF ${model}: ${detail}`);
+            }
+            const buf = Buffer.from(res.data);
+            if (buf.length < 5000) throw new Error(`HF ${model}: image failed validation (${buf.length} bytes)`);
+            return { buffer: buf, contentType: contentType.split(';')[0], model };
+        } catch (e) {
+            lastErr = e;
+            console.warn(`⚠️ Spark HF image model "${model}" failed:`, e.message);
+        }
+    }
+    throw lastErr || new Error('Hugging Face image generation failed');
 };
 
-const SINGLE_FRAME_SUFFIX = 'single full-bleed vertical 9:16 cinematic frame, photorealistic, no collage, no split screen, no text, no watermark';
 const pollinationsUrl = (prompt, seed = 1) => {
     const token = process.env.POLLINATIONS_API_KEY ? `&token=${encodeURIComponent(process.env.POLLINATIONS_API_KEY)}` : '';
-    const full = `${prompt}, ${SINGLE_FRAME_SUFFIX}`.slice(0, 1400);
+    // Guarantee the safety suffix survives the 1400-char URL budget: strip it, trim core, re-append.
+    const marker = ', family-safe';
+    const idx = prompt.lastIndexOf(marker);
+    const core = (idx > 0 ? prompt.slice(0, idx) : prompt).slice(0, 1150);
+    const full = `${core}, ${IMAGE_STYLE_SUFFIX}`.slice(0, 1400);
     return `https://image.pollinations.ai/prompt/${encodeURIComponent(full)}?width=720&height=1280&seed=${seed}&nologo=true&model=flux&enhance=false${token}`;
 };
 
@@ -498,30 +519,32 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
         return { imageUrl: saved.url, providerUsed, storage: saved.provider };
     };
 
-    if (!process.env.HF_TOKEN) {
-        console.info('ℹ️ Spark image: HF_TOKEN not set — Hugging Face FLUX skipped.');
-    }
-    if (!process.env.GEMINI_API_KEY) {
-        console.info('ℹ️ Spark image: GEMINI_API_KEY not set — skipping Gemini/Imagen.');
-    }
+    // Collect EVERY provider's exact failure so the scene error is fully diagnosable.
+    const providerErrors = [];
+    const note = (name, e) => {
+        const detail = e?.response?.data?.error?.message || e?.response?.data?.error || e?.message || String(e);
+        providerErrors.push(`${name}: ${detail}`);
+        console.warn(`⚠️ Spark image ${name} failed:`, detail);
+    };
+
+    if (!process.env.HF_TOKEN) providerErrors.push('HF: HF_TOKEN not set');
+    if (!process.env.GEMINI_API_KEY) providerErrors.push('Gemini: GEMINI_API_KEY not set');
 
     if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
         try {
             const buffer = await openAiImage(prompt);
             return await saveImage(buffer, 'image/png', 'openai-image');
-        } catch (e) {
-            console.warn('⚠️ Spark OpenAI image failed, using Eco image:', e.response?.data?.error?.message || e.message);
-        }
+        } catch (e) { note('OpenAI', e); }
+    } else if (tier === 'PRO_PAID') {
+        providerErrors.push('OpenAI: OPENAI_API_KEY not set (Pro fell back to Eco)');
     }
 
-    // Eco chain: Hugging Face FLUX -> Gemini -> Imagen -> Pollinations (last resort)
+    // Eco chain: Hugging Face (FLUX -> SDXL) -> Gemini -> Imagen -> Pollinations (last resort)
     if (process.env.HF_TOKEN) {
         try {
             const img = await hfImage(prompt);
-            return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'huggingface-flux');
-        } catch (e) {
-            console.warn('⚠️ Spark Hugging Face image failed, trying Gemini:', e.message);
-        }
+            return await saveImage(img.buffer, img.contentType || 'image/jpeg', `huggingface-${img.model ? img.model.split('/').pop() : 'flux'}`);
+        } catch (e) { note('HF', e); }
     }
 
     if (process.env.GEMINI_API_KEY) {
@@ -529,13 +552,11 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
             const buffer = await geminiImage(prompt);
             return await saveImage(buffer, 'image/png', 'gemini-image');
         } catch (e) {
-            console.warn('⚠️ Spark Gemini image chain failed, trying Imagen:', e.message);
+            note('Gemini', e);
             try {
                 const buffer = await imagenImage(prompt);
                 return await saveImage(buffer, 'image/png', 'imagen');
-            } catch (e2) {
-                console.warn('⚠️ Spark Imagen failed, using Pollinations fallback:', e2.response?.data?.error?.message || e2.message);
-            }
+            } catch (e2) { note('Imagen', e2); }
         }
     }
 
@@ -544,7 +565,8 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
         const img = await fetchPollinationsImage(prompt, seed);
         return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
     } catch (e) {
-        throw new Error(`All image providers failed (OpenAI / HuggingFace / Gemini / Imagen / Pollinations). Last error: ${e.message}`);
+        note('Pollinations', e);
+        throw new Error(`All image providers failed: ${providerErrors.join(' | ') || e.message}`);
     }
 };
 
