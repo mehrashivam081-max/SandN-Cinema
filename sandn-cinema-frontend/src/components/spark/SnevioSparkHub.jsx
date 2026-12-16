@@ -3,6 +3,8 @@ import axios from 'axios';
 import SparkSimpleView from './SparkSimpleView';
 import SparkAdvancedView from './SparkAdvancedView';
 import SparkLaunchKit from './SparkLaunchKit';
+import SparkSceneAssets from './SparkSceneAssets';
+import SparkTranslatorView from './SparkTranslatorView';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio Hub (Phase 1)
@@ -203,16 +205,22 @@ const SparkHub = ({ apiBase, getToken }) => {
                 {/* ===== Main content ===== */}
                 <div style={{ flex: '1 1 520px', minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                     {viewMode === 'simple' ? (
-                        <SparkSimpleView
-                            project={selected}
-                            tier={tier}
-                            busy={busy}
-                            onCreate={createProject}
-                            onGenerate={generate}
-                            onApprove={approve}
-                            onStatus={setStatus}
-                            onNewProject={() => setSelected(null)}
-                        />
+                        selected?.mode === 'VIDEO_TRANSLATOR' ? (
+                            <SparkTranslatorView project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} tier={tier} />
+                        ) : (
+                            <SparkSimpleView
+                                project={selected}
+                                tier={tier}
+                                busy={busy}
+                                onCreate={createProject}
+                                onGenerate={generate}
+                                onApprove={approve}
+                                onStatus={setStatus}
+                                onNewProject={() => setSelected(null)}
+                                sparkBase={sparkBase}
+                                getToken={getToken}
+                            />
+                        )
                     ) : (
                         <SparkAdvancedView
                             project={selected}
@@ -220,11 +228,18 @@ const SparkHub = ({ apiBase, getToken }) => {
                             onSaveBible={saveBible}
                             onApprove={approve}
                             onStatus={setStatus}
+                            sparkBase={sparkBase}
+                            getToken={getToken}
                         />
                     )}
 
+                    {/* ===== Phase 2 scene assets (Simple + Advanced preview) ===== */}
+                    {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.sceneQueue?.length > 0 && (
+                        <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} />
+                    )}
+
                     {/* ===== Launch Kit (when options exist) ===== */}
-                    {selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
+                    {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
                 </div>
             </div>
         </div>

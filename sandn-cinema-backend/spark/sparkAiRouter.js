@@ -155,6 +155,54 @@ const parseJsonSafe = (raw) => {
     return JSON.parse(text.slice(start, end + 1));
 };
 
+// ---------- Launch-kit normalization (Phase 2 fix: Option B can never be empty) ----------
+const asArray = (v) => (Array.isArray(v) ? v.filter(Boolean) : []);
+const clip = (v, max = 1200) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+const emptySocialKit = () => ({
+    instagramReels: { hook: '', caption: '', hashtags: ['#snevio'], pinnedComment: '', cta: 'Visit snevio.com' },
+    youtubeShorts: { titles: ['', '', ''], description: '', tags: ['snevio', 'reels', 'shorts'] },
+    whatsappBroadcast: { message: '' },
+    facebookLinkedIn: { post: '' },
+    thumbnail: { headline: '', subtext: 'Visit snevio.com' }
+});
+
+const ensureSocialKit = (opt = {}) => {
+    const base = emptySocialKit();
+    const kit = opt.socialMediaKit && typeof opt.socialMediaKit === 'object' ? opt.socialMediaKit : {};
+    const hook = clip(opt.hookLine || kit.instagramReels?.hook || opt.concept, 220);
+    const script = clip(opt.fullScript || kit.instagramReels?.caption || opt.whyItWorks, 1200);
+    const concept = clip(opt.concept || opt.label || 'Snevio story', 180);
+
+    const ig = { ...base.instagramReels, ...(kit.instagramReels || {}) };
+    ig.hook = clip(ig.hook || hook, 220);
+    ig.caption = clip(ig.caption || script, 1200);
+    ig.hashtags = asArray(ig.hashtags);
+    if (!ig.hashtags.some(t => /snevio/i.test(t))) ig.hashtags.unshift('#snevio');
+    ig.pinnedComment = clip(ig.pinnedComment || `✨ ${hook || concept} — tap the link in bio to explore Snevio.`, 300);
+    ig.cta = clip(ig.cta || 'Visit snevio.com', 120);
+
+    const yt = { ...base.youtubeShorts, ...(kit.youtubeShorts || {}) };
+    yt.titles = asArray(yt.titles).slice(0, 3);
+    while (yt.titles.length < 3) yt.titles.push(yt.titles[0] || concept);
+    yt.titles = yt.titles.map(t => clip(t || concept, 100));
+    yt.description = clip(yt.description || `${script}\n\nVisit snevio.com`, 1500);
+    yt.tags = asArray(yt.tags);
+    if (!yt.tags.some(t => /snevio/i.test(t))) yt.tags.unshift('snevio');
+
+    const wa = { ...base.whatsappBroadcast, ...(kit.whatsappBroadcast || {}) };
+    wa.message = clip(wa.message || `✨ ${hook || concept}\n\n${script}\n\nVisit snevio.com`, 1600);
+
+    const fb = { ...base.facebookLinkedIn, ...(kit.facebookLinkedIn || {}) };
+    fb.post = clip(fb.post || `${hook || concept}\n\n${script}\n\n👉 Visit snevio.com`, 1600);
+
+    const th = { ...base.thumbnail, ...(kit.thumbnail || {}) };
+    th.headline = clip(th.headline || hook || concept, 90);
+    th.subtext = clip(th.subtext || 'Visit snevio.com', 60);
+
+    return { instagramReels: ig, youtubeShorts: yt, whatsappBroadcast: wa, facebookLinkedIn: fb, thumbnail: th };
+};
+
 /**
  * Run the full Multi-AI pipeline for a SparkProject.
  * Returns { auditSummary, options, sceneQueue, providers: {writer, critic} }
@@ -186,7 +234,7 @@ const runSparkPipeline = async (project) => {
         opt.label = opt.label || (opt.id === 'A' ? 'Studio B2B' : 'Guest B2C');
         opt.qualityScore = Number(opt.qualityScore) || 8;
         opt.scenes = Array.isArray(opt.scenes) ? opt.scenes : [];
-        opt.socialMediaKit = opt.socialMediaKit || {};
+        opt.socialMediaKit = ensureSocialKit(opt);
     });
 
     const sceneQueue = Array.isArray(criticJson.sceneQueue) && criticJson.sceneQueue.length

@@ -1,8 +1,12 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const multer = require('multer');
 const SparkProject = require('./sparkModels');
 const { runSparkPipeline } = require('./sparkAiRouter');
 const { getProviderStatus } = require('./sparkProviders');
+const { saveBuffer, transcribeAudio } = require('./sparkMedia');
+const { renderSceneAssets } = require('./sparkRender');
+const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Protected Admin Routes (/api/spark)
@@ -36,6 +40,9 @@ const sparkAuth = (req, res, next) => {
 router.use(sparkAuth);
 
 const cleanStr = (v, max = 2000) => String(v ?? '').slice(0, max);
+const sparkUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 150 * 1024 * 1024 } });
+const firstFile = (req) => (Array.isArray(req.files) && req.files[0]) || req.file || null;
+const imageExt = (mime = '') => (mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : mime.includes('gif') ? 'gif' : 'jpg');
 
 // GET /api/spark/providers/status — which AI keys are live (never exposes values)
 router.get('/providers/status', (req, res) => {
@@ -148,8 +155,12 @@ router.put('/projects/:id/approve', async (req, res) => {
                 onScreenText: cleanStr(s.onScreenText, 500),
                 voiceover: cleanStr(s.voiceover, 2000),
                 visualPrompt: cleanStr(s.visualPrompt, 2000),
-                status: ['pending', 'processing', 'done', 'failed'].includes(s.status) ? s.status : 'pending',
-                assetUrl: cleanStr(s.assetUrl, 1000)
+                status: ['pending', 'processing', 'generating', 'done', 'ready', 'failed'].includes(s.status) ? s.status : 'pending',
+                assetUrl: cleanStr(s.assetUrl, 1000),
+                imageUrl: cleanStr(s.imageUrl, 1000),
+                audioUrl: cleanStr(s.audioUrl, 1000),
+                errorMessage: cleanStr(s.errorMessage, 1000),
+                providerUsed: cleanStr(s.providerUsed, 200)
             }));
         } else if (Array.isArray(approved.scenes) && approved.scenes.length) {
             project.sceneQueue = approved.scenes.map((s, i) => ({
@@ -160,7 +171,11 @@ router.put('/projects/:id/approve', async (req, res) => {
                 voiceover: cleanStr(s.voiceover, 2000),
                 visualPrompt: cleanStr(s.visualPrompt, 2000),
                 status: 'pending',
-                assetUrl: ''
+                assetUrl: '',
+                imageUrl: '',
+                audioUrl: '',
+                errorMessage: '',
+                providerUsed: ''
             }));
         }
 
@@ -221,5 +236,120 @@ const updateProjectStatus = async (req, res) => {
 };
 router.patch('/projects/:id/status', updateProjectStatus);
 router.put('/projects/:id/status', updateProjectStatus);
+
+// ---------- Phase 2: direct media uploads ----------
+
+// POST /api/spark/upload/face — image -> S3/local, returns { url }
+router.post('/upload/face', sparkUpload.any(), async (req, res) => {
+    try {
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Image file is required (field: file).' });
+        if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed for face photos.' });
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/faces', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+        res.json({ success: true, data: { url: saved.url, provider: saved.provider } });
+    } catch (e) {
+        console.error('Spark face upload error:', e.message);
+        res.status(500).json({ success: false, message: `Face upload failed: ${e.message}` });
+    }
+});
+
+// POST /api/spark/transcribe — audio -> Groq Whisper -> { transcript, segments }
+router.post('/transcribe', sparkUpload.any(), async (req, res) => {
+    try {
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Audio file is required (field: file).' });
+        const mime = file.mimetype || 'audio/webm';
+        if (!mime.startsWith('audio/') && !/\.(mp3|wav|m4a|webm|ogg)$/i.test(file.originalname || '')) {
+            return res.json({ success: false, message: 'Unsupported file type. Upload mp3, wav, m4a or webm audio.' });
+        }
+        const result = await transcribeAudio(file.buffer, mime, file.originalname || 'audio.webm');
+        res.json({ success: true, data: result });
+    } catch (e) {
+        console.error('Spark transcribe error:', e.message);
+        res.status(500).json({ success: false, message: e.friendly ? e.message : `Transcription failed: ${e.message}` });
+    }
+});
+
+// ---------- Phase 2: scene render pipeline ----------
+
+const findProjectOr404 = async (req, res) => {
+    const project = await SparkProject.findById(req.params.id);
+    if (!project) { res.json({ success: false, message: 'Project not found.' }); return null; }
+    if (project.status === 'DELETED') { res.json({ success: false, message: 'Project is deleted.' }); return null; }
+    return project;
+};
+
+const applySceneAssets = (scene, assets) => {
+    scene.imageUrl = assets.imageUrl || scene.imageUrl || '';
+    scene.audioUrl = assets.audioUrl || scene.audioUrl || '';
+    scene.providerUsed = assets.providerUsed || '';
+    scene.errorMessage = assets.errorMessage || '';
+    scene.status = assets.ok ? 'ready' : 'failed';
+    if (!scene.assetUrl && scene.imageUrl) scene.assetUrl = scene.imageUrl;
+};
+
+// POST /api/spark/projects/:id/scenes/:sceneIndex/render
+router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const idx = Number(req.params.sceneIndex);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        scene.status = 'generating';
+        scene.errorMessage = '';
+        await project.save();
+        const assets = await renderSceneAssets(project, scene, req);
+        applySceneAssets(scene, assets);
+        await project.save();
+        res.json({ success: assets.ok, message: assets.ok ? `Scene ${scene.sceneNumber || idx + 1} ready.` : `Scene render failed: ${assets.errorMessage}`, data: project });
+    } catch (e) {
+        console.error('Spark scene render error:', e.message);
+        res.status(500).json({ success: false, message: `Scene render failed: ${e.message}` });
+    }
+});
+
+// POST /api/spark/projects/:id/render-all
+router.post('/projects/:id/render-all', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const queue = project.sceneQueue || [];
+        if (!queue.length) return res.json({ success: false, message: 'No scenes to render.' });
+        for (let i = 0; i < queue.length; i++) {
+            const scene = queue[i];
+            scene.status = 'generating';
+            scene.errorMessage = '';
+            await project.save();
+            const assets = await renderSceneAssets(project, scene, req);
+            applySceneAssets(scene, assets);
+            await project.save();
+        }
+        res.json({ success: true, message: `Rendered ${queue.length} scene(s).`, data: project });
+    } catch (e) {
+        console.error('Spark render-all error:', e.message);
+        res.status(500).json({ success: false, message: `Render all failed: ${e.message}` });
+    }
+});
+
+// ---------- Phase 2: AI video translator ----------
+
+// POST /api/spark/projects/:id/translate-video  (multipart file OR JSON { videoUrl|audioUrl|mediaUrl, targetLanguage })
+router.post('/projects/:id/translate-video', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        if (project.mode !== 'VIDEO_TRANSLATOR') return res.json({ success: false, message: 'This endpoint is only for VIDEO_TRANSLATOR projects.' });
+        const targetLanguage = req.body?.targetLanguage || project.inputMeta?.targetLanguage || 'hindi';
+        if (!TARGET_LANGUAGES.includes(String(targetLanguage).toLowerCase())) {
+            return res.json({ success: false, message: `targetLanguage must be one of: ${TARGET_LANGUAGES.join(', ')}` });
+        }
+        const file = firstFile(req);
+        const mediaUrl = req.body?.videoUrl || req.body?.audioUrl || req.body?.mediaUrl || '';
+        if (!file?.buffer && !mediaUrl) return res.json({ success: false, message: 'Upload a video/audio file or provide videoUrl/audioUrl.' });
+        const updated = await translateSparkVideo(project, { file, mediaUrl, targetLanguage, req });
+        res.json({ success: true, message: 'Video translated — subtitles + dubbed audio ready.', data: updated });
+    } catch (e) {
+        console.error('Spark translate-video error:', e.message);
+        res.status(500).json({ success: false, message: `Translation failed: ${e.message}` });
+    }
+});
 
 module.exports = router;

@@ -12,8 +12,12 @@ const sparkSceneSchema = new mongoose.Schema({
     onScreenText: { type: String, default: '' },
     voiceover: { type: String, default: '' },
     visualPrompt: { type: String, default: '' },
-    status: { type: String, enum: ['pending', 'processing', 'done', 'failed'], default: 'pending' },
-    assetUrl: { type: String, default: '' }
+    status: { type: String, enum: ['pending', 'processing', 'generating', 'done', 'ready', 'failed'], default: 'pending' },
+    assetUrl: { type: String, default: '' },
+    imageUrl: { type: String, default: '' },
+    audioUrl: { type: String, default: '' },
+    errorMessage: { type: String, default: '' },
+    providerUsed: { type: String, default: '' }
 }, { _id: false });
 
 const sparkOptionSchema = new mongoose.Schema({
@@ -64,7 +68,24 @@ const sparkProjectSchema = new mongoose.Schema({
     sceneQueue: { type: [sparkSceneSchema], default: [] },
 
     // Provider usage metadata (no secrets)
-    lastProviders: { type: Object, default: {} }
+    lastProviders: { type: Object, default: {} },
+
+    // Phase 2 — AI Video Translator output (original/translated transcript, subtitles, dub, kit)
+    translation: {
+        sourceLanguage: { type: String, default: '' },
+        targetLanguage: { type: String, default: '' },
+        originalTranscript: { type: String, default: '' },
+        translatedTranscript: { type: String, default: '' },
+        originalSegments: { type: [Object], default: [] },
+        translatedSegments: { type: [Object], default: [] },
+        srt: { type: String, default: '' },
+        vtt: { type: String, default: '' },
+        dubbedAudioUrl: { type: String, default: '' },
+        dubbedAudioProvider: { type: String, default: '' },
+        socialKit: { type: Object, default: {} },
+        errorMessage: { type: String, default: '' },
+        createdAt: { type: Date, default: null }
+    }
 }, { timestamps: true });
 
 sparkProjectSchema.index({ status: 1, updatedAt: -1 });
