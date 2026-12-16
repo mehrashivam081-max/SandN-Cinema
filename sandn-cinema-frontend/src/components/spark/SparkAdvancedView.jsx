@@ -10,7 +10,7 @@ const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 
-const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sparkBase, getToken }) => {
+const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sparkBase, getToken, renderBusy }) => {
     const [bible, setBible] = useState(null);
     const [queue, setQueue] = useState([]);
 
@@ -121,8 +121,8 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                 <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                         <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🎞️ Scene Queue — {queue.length} scenes</h3>
-                        <button onClick={() => onApprove(project, project.approvedOptionId || project.options?.[0]?.id, null, queue, bible?.continuitySummary || '')} disabled={busy === 'approve'} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#7ee2a8,#4caf7d)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
-                            {busy === 'approve' ? 'Saving…' : '✅ Save Queue & Lock'}
+                        <button onClick={() => onApprove(project, project.approvedOptionId || project.options?.[0]?.id, null, queue, bible?.continuitySummary || '')} disabled={busy === 'approve' || renderBusy} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#7ee2a8,#4caf7d)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (busy === 'approve' || renderBusy) ? 0.6 : 1 }}>
+                            {busy === 'approve' ? 'Saving…' : renderBusy ? '⏳ Rendering…' : '✅ Save Queue & Lock'}
                         </button>
                     </div>
                     <p style={{ color: '#888', fontSize: '11px', margin: '6px 0 12px' }}>Edit each 5–8 sec scene's visual prompt, voiceover & on-screen text. Use the Scene Assets panel below to render 9:16 keyframes + MP3 voiceovers.</p>

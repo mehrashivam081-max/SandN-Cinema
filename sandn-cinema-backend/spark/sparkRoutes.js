@@ -306,11 +306,17 @@ const applySceneAssets = (scene, assets) => {
 
 // Extract { voice, rate, pitch, seed } render options from body (numbers/strings sanitized).
 const renderOptsFrom = (body = {}, scene = {}) => ({
-    voice: cleanStr(body.voice ?? scene.voice, 80), // '' → resolved from project language downstream
+    voice: cleanStr(body.voice || scene.voice, 80), // explicit UI pick wins; '' falls back to saved scene voice
     rate: Number(body.rate ?? scene.rate) || 0,
     pitch: Number(body.pitch ?? scene.pitch) || 0,
     seed: Number(body.seed) || 0
 });
+
+// Atomic per-scene write — avoids Mongoose VersionError when renders overlap other saves.
+const persistScene = async (projectId, idx, scene) => {
+    const plain = typeof scene.toObject === 'function' ? scene.toObject() : JSON.parse(JSON.stringify(scene));
+    await SparkProject.findByIdAndUpdate(projectId, { $set: { [`sceneQueue.${idx}`]: plain } });
+};
 
 const persistVoiceOpts = (scene, opts) => {
     if (opts.voice) scene.voice = opts.voice;
@@ -329,10 +335,10 @@ router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
         persistVoiceOpts(scene, opts);
         scene.status = 'generating';
         scene.errorMessage = '';
-        await project.save();
+        await persistScene(project._id, idx, scene);
         const assets = await renderSceneAssets(project, scene, req, opts);
         applySceneAssets(scene, assets);
-        await project.save();
+        await persistScene(project._id, idx, scene);
         res.json({ success: assets.ok, message: assets.ok ? `Scene ${scene.sceneNumber || idx + 1} ready.` : `Scene render failed: ${assets.errorMessage}`, data: project });
     } catch (e) {
         console.error('Spark scene render error:', e.message);
@@ -355,16 +361,39 @@ router.post('/projects/:id/render-all', async (req, res) => {
             persistVoiceOpts(scene, opts);
             scene.status = 'generating';
             scene.errorMessage = '';
-            await project.save();
+            await persistScene(project._id, i, scene);
             const assets = await renderSceneAssets(project, scene, req, opts);
             applySceneAssets(scene, assets);
-            await project.save();
+            await persistScene(project._id, i, scene);
             if (i < queue.length - 1) await new Promise(r => setTimeout(r, 1500)); // polite delay between scenes
         }
         res.json({ success: true, message: `Rendered ${queue.length} scene(s).`, data: project });
     } catch (e) {
         console.error('Spark render-all error:', e.message);
         res.status(500).json({ success: false, message: `Render all failed: ${e.message}` });
+    }
+});
+
+// POST /api/spark/projects/:id/scenes/:sceneIndex/upload-image — custom scene photo -> S3
+router.post('/projects/:id/scenes/:sceneIndex/upload-image', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const idx = Number(req.params.sceneIndex);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Image file is required (field: file).' });
+        if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed.' });
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+        scene.imageUrl = saved.url;
+        scene.providerUsed = 'custom-upload';
+        scene.errorMessage = '';
+        if (scene.audioUrl) scene.status = 'ready';
+        await persistScene(project._id, idx, scene);
+        res.json({ success: true, message: 'Scene image uploaded.', data: project });
+    } catch (e) {
+        console.error('Spark scene image upload error:', e.message);
+        res.status(500).json({ success: false, message: `Image upload failed: ${e.message}` });
     }
 });
 

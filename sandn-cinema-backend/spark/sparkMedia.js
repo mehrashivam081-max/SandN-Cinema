@@ -228,10 +228,12 @@ const chunkText = (text, size = 160) => {
     return chunks.filter(Boolean);
 };
 
-const openAiTts = async (text, language) => {
+const openAiTts = async (text, language, gender = '') => {
+    // Map neural gender -> closest OpenAI voice so Pro mode still sounds right.
+    const voice = gender === 'female' ? 'nova' : gender === 'male' ? 'onyx' : 'alloy';
     const res = await axios.post('https://api.openai.com/v1/audio/speech', {
         model: 'tts-1',
-        voice: 'alloy',
+        voice,
         input: String(text || '').slice(0, 4000),
         response_format: 'mp3'
     }, {
@@ -313,7 +315,10 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
     const resolvedVoice = resolveVoice(voice, language);
 
     if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
-        try { return { buffer: await openAiTts(clean, language), provider: 'openai-tts', voice: resolvedVoice }; }
+        try {
+            const gender = VOICE_MAP[resolvedVoice]?.gender || '';
+            return { buffer: await openAiTts(clean, language, gender), provider: 'openai-tts', voice: `openai-${gender === 'female' ? 'nova' : gender === 'male' ? 'onyx' : 'alloy'}` };
+        }
         catch (e) { console.warn('⚠️ Spark OpenAI TTS failed, using Edge neural voice:', e.response?.data?.error?.message || e.message); }
     }
     try { return { buffer: await edgeNeuralTts(clean, resolvedVoice, rate, pitch), provider: 'edge-neural-tts', voice: resolvedVoice }; }
@@ -412,8 +417,35 @@ const imagenImage = async (prompt) => {
     return Buffer.from(b64, 'base64');
 };
 
-const pollinationsUrl = (prompt, seed = 1) =>
-    `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 1200))}?width=720&height=1280&seed=${seed}&nologo=true&model=flux&enhance=false`;
+// Hugging Face Inference — FLUX.1-schnell, primary Eco image provider when HF_TOKEN is set.
+const hfImage = async (prompt) => {
+    if (!process.env.HF_TOKEN) throw new Error('HF_TOKEN not configured');
+    const inputs = `${prompt}, single full-bleed vertical 9:16 cinematic frame, photorealistic, no collage, no split screen, no text, no watermark`;
+    const res = await axios.post('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+        { inputs, parameters: { width: 768, height: 1344 } },
+        {
+            headers: { Authorization: `Bearer ${process.env.HF_TOKEN}` },
+            responseType: 'arraybuffer',
+            timeout: 120000,
+            validateStatus: s => s < 500
+        });
+    const contentType = String(res.headers['content-type'] || '');
+    if (!contentType.startsWith('image/')) {
+        let detail = `HTTP ${res.status}`;
+        try { detail = JSON.parse(Buffer.from(res.data).toString('utf8'))?.error || detail; } catch (e) { /* non-JSON error body */ }
+        throw new Error(`Hugging Face image failed: ${detail}`);
+    }
+    const buf = Buffer.from(res.data);
+    if (buf.length < 5000) throw new Error('Hugging Face image failed validation (too small)');
+    return { buffer: buf, contentType: contentType.split(';')[0] };
+};
+
+const SINGLE_FRAME_SUFFIX = 'single full-bleed vertical 9:16 cinematic frame, photorealistic, no collage, no split screen, no text, no watermark';
+const pollinationsUrl = (prompt, seed = 1) => {
+    const token = process.env.POLLINATIONS_API_KEY ? `&token=${encodeURIComponent(process.env.POLLINATIONS_API_KEY)}` : '';
+    const full = `${prompt}, ${SINGLE_FRAME_SUFFIX}`.slice(0, 1400);
+    return `https://image.pollinations.ai/prompt/${encodeURIComponent(full)}?width=720&height=1280&seed=${seed}&nologo=true&model=flux&enhance=false${token}`;
+};
 
 // Download Pollinations output as real bytes, validate it's a genuine image
 // (not the rate-limit "bee" placeholder), retry with backoff, then persist to S3.
@@ -466,8 +498,11 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
         return { imageUrl: saved.url, providerUsed, storage: saved.provider };
     };
 
+    if (!process.env.HF_TOKEN) {
+        console.info('ℹ️ Spark image: HF_TOKEN not set — Hugging Face FLUX skipped.');
+    }
     if (!process.env.GEMINI_API_KEY) {
-        console.info('ℹ️ Spark image: GEMINI_API_KEY not set — skipping Gemini/Imagen, using Pollinations fallback.');
+        console.info('ℹ️ Spark image: GEMINI_API_KEY not set — skipping Gemini/Imagen.');
     }
 
     if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
@@ -476,6 +511,16 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
             return await saveImage(buffer, 'image/png', 'openai-image');
         } catch (e) {
             console.warn('⚠️ Spark OpenAI image failed, using Eco image:', e.response?.data?.error?.message || e.message);
+        }
+    }
+
+    // Eco chain: Hugging Face FLUX -> Gemini -> Imagen -> Pollinations (last resort)
+    if (process.env.HF_TOKEN) {
+        try {
+            const img = await hfImage(prompt);
+            return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'huggingface-flux');
+        } catch (e) {
+            console.warn('⚠️ Spark Hugging Face image failed, trying Gemini:', e.message);
         }
     }
 
@@ -494,8 +539,13 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
         }
     }
 
-    const img = await fetchPollinationsImage(prompt, seed);
-    return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
+    // Absolute last resort — strict single-frame prompt, downloaded & validated before saving.
+    try {
+        const img = await fetchPollinationsImage(prompt, seed);
+        return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
+    } catch (e) {
+        throw new Error(`All image providers failed (OpenAI / HuggingFace / Gemini / Imagen / Pollinations). Last error: ${e.message}`);
+    }
 };
 
 /**
@@ -506,9 +556,9 @@ const generateSceneAudio = async (project, scene = {}, req, opts = {}) => {
     const text = scene.voiceover || scene.onScreenText || '';
     const language = project.projectBible?.language || 'hinglish';
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
-    const voice = opts.voice ?? scene.voice ?? '';
-    const rate = opts.rate ?? scene.rate ?? 0;
-    const pitch = opts.pitch ?? scene.pitch ?? 0;
+    const voice = opts.voice || scene.voice || '';
+    const rate = opts.rate || scene.rate || 0;
+    const pitch = opts.pitch || scene.pitch || 0;
     const { buffer, provider, voice: usedVoice } = await textToSpeech(text, { language, tier, voice, rate, pitch });
     const saved = await saveBuffer(buffer, { folder: 'spark/audio', ext: 'mp3', contentType: 'audio/mpeg', req, filename: `voiceover-${scene.sceneNumber || 'x'}` });
     return { audioUrl: saved.url, providerUsed: `${provider}:${usedVoice || resolveVoice(voice, language)}`, storage: saved.provider };

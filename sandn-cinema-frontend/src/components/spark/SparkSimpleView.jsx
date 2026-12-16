@@ -34,7 +34,7 @@ const MODES = [
     }
 ];
 
-const SparkSimpleView = ({ project, tier, busy, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken }) => {
+const SparkSimpleView = ({ project, tier, busy, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken, renderBusy }) => {
     const [showCreate, setShowCreate] = useState(null); // mode key being configured
     const [form, setForm] = useState({ title: '', targetAudience: '', language: 'hinglish', tone: 'premium emotional', characterFaceUrl: '', inputText: '', targetLanguage: '' });
     const [edited, setEdited] = useState({}); // optionId -> {hookLine, fullScript} drafts
@@ -269,8 +269,8 @@ const SparkSimpleView = ({ project, tier, busy, onCreate, onGenerate, onApprove,
                                                 </>
                                             )}
                                             {project.status === 'ACTIVE' && !isApproved && (
-                                                <button onClick={() => handleApprove(opt.id)} disabled={busy === 'approve'} style={{ flex: 1, padding: '10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontSize: '12px', fontWeight: 'bold' }}>
-                                                    {busy === 'approve' ? 'Queueing…' : '✅ Approve & Queue Scenes'}
+                                                <button onClick={() => handleApprove(opt.id)} disabled={busy === 'approve' || renderBusy} style={{ flex: 1, padding: '10px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontSize: '12px', fontWeight: 'bold', opacity: (busy === 'approve' || renderBusy) ? 0.6 : 1 }}>
+                                                    {busy === 'approve' ? 'Queueing…' : renderBusy ? '⏳ Rendering…' : '✅ Approve & Queue Scenes'}
                                                 </button>
                                             )}
                                             {isApproved && <span style={{ flex: 1, textAlign: 'center', color: '#7ee2a8', fontSize: '12px', fontWeight: 'bold', padding: '10px' }}>✓ APPROVED</span>}

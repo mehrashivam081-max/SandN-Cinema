@@ -23,6 +23,7 @@ const SparkHub = ({ apiBase, getToken }) => {
     const [projects, setProjects] = useState([]);
     const [selected, setSelected] = useState(null);
     const [busy, setBusy] = useState('');
+    const [renderBusy, setRenderBusy] = useState(false); // scene rendering in progress → locks Approve
     const [toast, setToast] = useState('');
 
     const headers = useCallback(() => ({ Authorization: `Bearer ${getToken()}` }), [getToken]);
@@ -147,7 +148,7 @@ const SparkHub = ({ apiBase, getToken }) => {
             <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '16px 20px', display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div>
                     <h2 style={{ margin: 0, color: GOLD, fontSize: '22px', fontWeight: 'bold', letterSpacing: '1px' }}>✨ Snevio Spark</h2>
-                    <p style={{ margin: '2px 0 0', color: '#999', fontSize: '12px' }}>Autonomous AI Growth & Video Studio Engine — Phase 1</p>
+                    <p style={{ margin: '2px 0 0', color: '#999', fontSize: '12px' }}>Autonomous AI Growth & Video Studio Engine — AI Video & Growth Studio</p>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
                     {/* Simple / Advanced toggle */}
@@ -219,6 +220,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                 onNewProject={() => setSelected(null)}
                                 sparkBase={sparkBase}
                                 getToken={getToken}
+                                renderBusy={renderBusy}
                             />
                         )
                     ) : (
@@ -230,12 +232,13 @@ const SparkHub = ({ apiBase, getToken }) => {
                             onStatus={setStatus}
                             sparkBase={sparkBase}
                             getToken={getToken}
+                            renderBusy={renderBusy}
                         />
                     )}
 
                     {/* ===== Phase 2 scene assets (Simple + Advanced preview) ===== */}
                     {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.sceneQueue?.length > 0 && (
-                        <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} />
+                        <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} />
                     )}
 
                     {/* ===== Launch Kit (when options exist) ===== */}

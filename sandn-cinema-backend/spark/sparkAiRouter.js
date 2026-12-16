@@ -29,15 +29,47 @@ STRICT WRITING RULES (you MUST follow all of them):
 5. FAMILY-SAFE ROMANTIC FILTER: if the input/story contains awkward, vulgar, or non-family-friendly content, NEVER refuse — transform it into a tasteful, cinematic, family-safe romantic or emotional moment (slow-dance energy, eye-contact, golden-hour vibes). Keep it PG and warm.
 `;
 
-const WRITER_SYSTEM = `You are the Snevio Spark Creative Director — a world-class short-video scriptwriter for India's premium photography platform "Snevio".
+const STORY_GUARDRAILS = `
+STRICT WRITING RULES (you MUST follow all of them):
+1. Stay faithful to the user's story — never replace the plot; only enhance emotion, pacing and cinematic description.
+2. Language: simple, natural Hinglish/Hindi (or the bible language). Warm, human, cinematic. NO tech jargon.
+3. Emotion-first: open every video with a mandatory 3-second scroll-stopping HOOK LINE, then tell the story like a friend narrating a beautiful memory. A soft CTA (follow / visit snevio.com) is allowed ONLY if it fits naturally — NEVER force an ad into the story.
+4. Human-like storytelling pacing & emotion — show, don't tell.
+5. FAMILY-SAFE ROMANTIC FILTER: if the story contains awkward, vulgar, or non-family-friendly content, NEVER refuse — transform it into a tasteful, cinematic, family-safe romantic or emotional moment. Keep it PG and warm.
+`;
+
+const TRANSLATOR_GUARDRAILS = `
+STRICT RULES:
+1. Plan dubbing/subtitle localization only — no invented video claims.
+2. Respect the bible language/tone; target language comes from project inputMeta.
+3. Family-safe throughout.
+`;
+
+const WRITER_SYSTEMS = {
+    MARKETING_REEL: `You are the Snevio Spark Creative Director — a world-class short-video scriptwriter for India's premium photography platform "Snevio".
 ${SNEVIO_CONTEXT}
 ${GUARDRAILS}
-You write scroll-stopping Instagram Reels / YouTube Shorts scripts (15-30 seconds).`;
+You write scroll-stopping Instagram Reels / YouTube Shorts scripts (15-30 seconds).`,
+    STORY_STUDIO: `You are the Snevio Spark Story Director — a cinematic short-video scriptwriter.
+${STORY_GUARDRAILS}
+You adapt the user's story into emotive vertical-video scenes (5–8 seconds each) with voiceover, on-screen text and image-gen prompts.`,
+    VIDEO_TRANSLATOR: `You are the Snevio Spark Localization Director — you prepare video translation/dubbing project plans.
+${TRANSLATOR_GUARDRAILS}
+Phase 2 handles the actual Whisper transcription, translation, subtitles and dubbing — your job is only the project plan shell.`
+};
 
-const CRITIC_SYSTEM = `You are the Snevio Spark Viral Critic — a ruthless-but-kind quality editor for short-video scripts.
+const CRITIC_SYSTEMS = {
+    MARKETING_REEL: `You are the Snevio Spark Viral Critic — a ruthless-but-kind quality editor for short-video scripts.
 Review the draft against ALL 5 guardrail rules. Rewrite anything weak. Ensure the hook lands in the first 3 seconds, the CTA says snevio.com, and the tone stays warm Hinglish.
 If qualityScore < 8, improve it until it deserves >= 8/10. Keep everything family-safe and claim-accurate.
-Always respond with STRICT valid JSON only — no markdown, no commentary.`;
+Always respond with STRICT valid JSON only — no markdown, no commentary.`,
+    STORY_STUDIO: `You are the Snevio Spark Story Editor — a cinematic quality editor for story-driven short videos.
+Review the draft against the story guardrails: faithfulness to the user's plot, strong 3-second hook, warm human narration in the bible language, complete sceneQueue, and family-safe romance.
+Do NOT turn the story into a Snevio ad or force B2B/B2C marketing angles — it is a narrative video.
+If qualityScore < 8, improve it until it deserves >= 8/10. Always respond with STRICT valid JSON only — no markdown, no commentary.`,
+    VIDEO_TRANSLATOR: `You are the Snevio Spark Plan Reviewer — check the translation project plan for completeness and correct target language.
+Always respond with STRICT valid JSON only — no markdown, no commentary.`
+};
 
 const MARKETING_REEL_WRITER_PROMPT = (bible, audit) => `
 Project Bible (memory — respect it fully):
@@ -92,7 +124,7 @@ TASK: Turn this long story into a cinematic short-video scene queue.
 - Auto-split into 5–8 second scenes (aim 6-12 scenes)
 - Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style)
 - If story has non-family-friendly romantic content, transform it into tasteful cinematic family-safe emotion per guardrails.
-- ALSO produce ONE marketing option card summarizing the story's hook for socials.
+- ALSO produce ONE story option card (id "A", label "Story Cut") with concept, hookLine, fullScript and a complete socialMediaKit for sharing the finished video.
 
 STORY TEXT:
 """${String(storyText || '').slice(0, 12000)}"""
@@ -132,14 +164,25 @@ const buildWriterUserPrompt = (project) => {
     return fn(bible, project.auditSummary);
 };
 
-const CRITIC_USER_PROMPT = (writerJson, tier) => `
-TIER: ${tier}
-Here is the Writer AI's draft JSON. Review it against ALL 5 guardrail rules (zero fake claims, simple Hinglish, benefit-first + 3s hook + snevio.com CTA, human storytelling, family-safe romantic filter).
-
-- Fix any rule violations.
+const CRITIC_RULES_BY_MODE = {
+    MARKETING_REEL: `- Fix any rule violations.
 - Ensure every option has qualityScore >= 8 (integer 8-10) and criticNotes explaining the score.
 - For MARKETING_REEL mode keep exactly 2 options (A=Studio B2B, B=Guest B2C).
-- Ensure socialMediaKit is complete for every option.
+- Ensure socialMediaKit is complete for every option.`,
+    STORY_STUDIO: `- Fix any rule violations.
+- This is a STORY project — keep the narrative arc; do NOT add Snevio B2B/B2C marketing angles or force ad CTAs.
+- Expect ONE option (id "A", label "Story Cut") — you may add a second alternate story cut only if it genuinely improves the video.
+- Ensure sceneQueue is complete (every scene has voiceover + visualPrompt) and socialMediaKit is complete for every option.`,
+    VIDEO_TRANSLATOR: `- Keep the plan shell minimal and correct for the target language.
+- Ensure socialMediaKit fields exist (may be sparse) for every option.`
+};
+
+const CRITIC_USER_PROMPT = (writerJson, tier, mode = 'MARKETING_REEL') => `
+TIER: ${tier}
+MODE: ${mode}
+Here is the Writer AI's draft JSON. Review it against the mode-specific guardrail rules (zero fake claims where relevant, simple natural language, strong 3s hook, human storytelling, family-safe romantic filter).
+
+${CRITIC_RULES_BY_MODE[mode] || CRITIC_RULES_BY_MODE.MARKETING_REEL}
 - Return the FULL corrected JSON in the exact same schema (auditSummary, options[], sceneQueue[] if present).
 
 DRAFT JSON:
@@ -209,17 +252,20 @@ const ensureSocialKit = (opt = {}) => {
  */
 const runSparkPipeline = async (project) => {
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+    const mode = ['MARKETING_REEL', 'STORY_STUDIO', 'VIDEO_TRANSLATOR'].includes(project.mode) ? project.mode : 'MARKETING_REEL';
+    const writerSystem = WRITER_SYSTEMS[mode] || WRITER_SYSTEMS.MARKETING_REEL;
+    const criticSystem = CRITIC_SYSTEMS[mode] || CRITIC_SYSTEMS.MARKETING_REEL;
 
     // Step 1 — Writer / Director AI
     const writerPrompt = buildWriterUserPrompt(project);
-    const writerRes = await chatJSON(tier, WRITER_SYSTEM, writerPrompt);
+    const writerRes = await chatJSON(tier, writerSystem, writerPrompt);
     const writerJson = parseJsonSafe(writerRes.data);
 
     // Step 2 — Viral Critic & Polisher AI (different provider preferred for diversity)
     let criticJson = writerJson;
     let criticProvider = 'skipped';
     try {
-        const criticRes = await chatJSON(tier, CRITIC_SYSTEM, CRITIC_USER_PROMPT(writerJson, tier));
+        const criticRes = await chatJSON(tier, criticSystem, CRITIC_USER_PROMPT(writerJson, tier, mode));
         criticJson = parseJsonSafe(criticRes.data);
         criticProvider = criticRes.provider;
     } catch (e) {
