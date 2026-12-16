@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { sparkToast } from './SparkToast';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Launch Kit
@@ -20,6 +21,7 @@ const CopyBtn = ({ text }) => {
             document.execCommand('copy'); document.body.removeChild(ta);
         }
         setCopied(true); setTimeout(() => setCopied(false), 1500);
+        sparkToast('📋 Copied to clipboard!', 'success');
     };
     return (
         <button onClick={copy} style={{

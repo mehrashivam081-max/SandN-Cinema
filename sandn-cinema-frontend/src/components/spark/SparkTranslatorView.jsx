@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import axios from 'axios';
 import SparkLaunchKit from './SparkLaunchKit';
 import SparkVoicePicker from './SparkVoicePicker';
+import { sparkToast } from './SparkToast';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 AI Video Translator
@@ -33,6 +34,11 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
     const inputStyle = { width: '100%', padding: '10px 12px', borderRadius: '8px', border: `1px solid ${BORDER}`, background: '#0B0B0E', color: '#eee', fontSize: '13px', boxSizing: 'border-box' };
     const labelStyle = { display: 'block', color: '#bbb', fontSize: '11px', fontWeight: 'bold', margin: '10px 0 4px', letterSpacing: '0.5px' };
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
+
+    const copyText = async (text) => {
+        try { await navigator.clipboard.writeText(text || ''); sparkToast('📋 Copied to clipboard!', 'success'); }
+        catch (e) { sparkToast('Copy failed — select the text manually.', 'error'); }
+    };
 
     const downloadText = (filename, text, mime = 'text/plain') => {
         const blob = new Blob([text || ''], { type: mime });
@@ -109,11 +115,17 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
                 <>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                         <div style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '14px' }}>
-                            <div style={{ color: GOLD, fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px', marginBottom: '8px' }}>🗣️ ORIGINAL TRANSCRIPT</div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                <span style={{ color: GOLD, fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px' }}>🗣️ ORIGINAL TRANSCRIPT</span>
+                                <button onClick={() => copyText(translation.originalTranscript)} style={{ padding: '4px 10px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontSize: '10px', fontWeight: 'bold' }}>📋 Copy</button>
+                            </div>
                             <p style={{ color: '#ddd', fontSize: '12px', lineHeight: 1.7, whiteSpace: 'pre-wrap', margin: 0 }}>{translation.originalTranscript || '—'}</p>
                         </div>
                         <div style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '14px' }}>
-                            <div style={{ color: GOLD, fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px', marginBottom: '8px' }}>🌐 TRANSLATED ({String(translation.targetLanguage || targetLanguage).toUpperCase()})</div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                <span style={{ color: GOLD, fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px' }}>🌐 TRANSLATED ({String(translation.targetLanguage || targetLanguage).toUpperCase()})</span>
+                                <button onClick={() => copyText(translation.translatedTranscript)} style={{ padding: '4px 10px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontSize: '10px', fontWeight: 'bold' }}>📋 Copy</button>
+                            </div>
                             <p style={{ color: '#ddd', fontSize: '12px', lineHeight: 1.7, whiteSpace: 'pre-wrap', margin: 0 }}>{translation.translatedTranscript || '—'}</p>
                         </div>
                     </div>

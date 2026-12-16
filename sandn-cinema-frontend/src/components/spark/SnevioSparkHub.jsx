@@ -1,19 +1,22 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import SparkSimpleView from './SparkSimpleView';
 import SparkAdvancedView from './SparkAdvancedView';
 import SparkLaunchKit from './SparkLaunchKit';
 import SparkSceneAssets from './SparkSceneAssets';
 import SparkTranslatorView from './SparkTranslatorView';
+import SparkToast, { sparkToast } from './SparkToast';
 
 // ==========================================
-// ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio Hub (Phase 1)
+// ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio Hub
 // Black & Gold VIP aesthetic. Isolated under components/spark/.
 // ==========================================
 
 const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
+const MODE_LABEL = { MARKETING_REEL: 'Reels', STORY_STUDIO: 'Story', VIDEO_TRANSLATOR: 'Translator' };
+const MODE_FILTERS = [['ALL', 'All'], ['MARKETING_REEL', '🎬 Reels'], ['STORY_STUDIO', '📖 Story'], ['VIDEO_TRANSLATOR', '🌐 Translator']];
 
 const SparkHub = ({ apiBase, getToken }) => {
     const sparkBase = `${apiBase.replace(/\/auth\/?$/, '')}/spark`;
@@ -24,11 +27,16 @@ const SparkHub = ({ apiBase, getToken }) => {
     const [selected, setSelected] = useState(null);
     const [busy, setBusy] = useState('');
     const [renderBusy, setRenderBusy] = useState(false); // scene rendering in progress → locks Approve
-    const [toast, setToast] = useState('');
+    const [genById, setGenById] = useState({});          // projectId -> { active, stage }
+    const aborters = useRef({});                          // projectId -> AbortController
+    const stageTimers = useRef({});                       // projectId -> [timeoutIds]
+    const [search, setSearch] = useState('');
+    const [modeFilter, setModeFilter] = useState('ALL');
+    const [collapsed, setCollapsed] = useState(false);
+    const [modal, setModal] = useState(null);             // { type: 'edit'|'delete', project }
+    const [editForm, setEditForm] = useState(null);
 
     const headers = useCallback(() => ({ Authorization: `Bearer ${getToken()}` }), [getToken]);
-
-    const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3500); };
 
     const loadProviders = async () => {
         try {
@@ -41,19 +49,26 @@ const SparkHub = ({ apiBase, getToken }) => {
         try {
             const res = await axios.get(`${sparkBase}/projects`, { headers: headers() });
             if (res.data.success) {
-                setProjects(res.data.data || []);
+                const list = res.data.data || [];
+                setProjects(list);
                 setSelected(prev => {
                     if (prev) {
-                        const fresh = (res.data.data || []).find(p => p._id === prev._id);
-                        return fresh || prev;
+                        const fresh = list.find(p => p._id === prev._id);
+                        return fresh || list[0] || null; // deleted/missing → fall back to first project
                     }
-                    return (res.data.data || [])[0] || null;
+                    return list[0] || null;
                 });
             }
-        } catch (e) { showToast(e.response?.data?.message || 'Failed to load Spark projects'); }
+        } catch (e) { sparkToast(e.response?.data?.message || 'Failed to load Spark projects', 'error'); }
     };
 
     useEffect(() => { loadProviders(); loadProjects(); }, []);
+
+    const clearGenTimers = (id) => {
+        (stageTimers.current[id] || []).forEach(clearTimeout);
+        delete stageTimers.current[id];
+    };
+    const setGenStage = (id, stage) => setGenById(prev => prev[id] ? { ...prev, [id]: { ...prev[id], stage } } : prev);
 
     // ---------- Actions ----------
     const createProject = async (payload) => {
@@ -61,29 +76,49 @@ const SparkHub = ({ apiBase, getToken }) => {
         try {
             const res = await axios.post(`${sparkBase}/projects`, { ...payload, tier }, { headers: headers() });
             if (res.data.success) {
-                showToast('✨ Project created!');
+                sparkToast('✨ Project created!', 'success');
                 await loadProjects();
                 const created = res.data.data;
                 setSelected(created);
                 return created;
             }
-            showToast(res.data.message || 'Create failed');
-        } catch (e) { showToast(e.response?.data?.message || 'Create failed'); }
+            sparkToast(res.data.message || 'Create failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Create failed', 'error'); }
         setBusy('');
         return null;
     };
 
+    // Per-project generation with AbortController — only THIS project shows loading.
     const generate = async (project) => {
-        setBusy('generate');
+        const id = project._id;
+        if (genById[id]?.active) return;
+        const ctrl = new AbortController();
+        aborters.current[id] = ctrl;
+        setGenById(prev => ({ ...prev, [id]: { active: true, stage: 'Drafting script…' } }));
+        stageTimers.current[id] = [
+            setTimeout(() => setGenStage(id, 'Critic reviewing…'), 12000),
+            setTimeout(() => setGenStage(id, 'Saving options…'), 30000)
+        ];
         try {
-            const res = await axios.post(`${sparkBase}/projects/${project._id}/generate`, {}, { headers: headers() });
+            const res = await axios.post(`${sparkBase}/projects/${id}/generate`, {}, { headers: headers(), signal: ctrl.signal });
             if (res.data.success) {
-                showToast('🎬 AI Director + Critic finished!');
-                setSelected(res.data.data);
+                sparkToast('🎬 AI Director + Critic finished!', 'success');
+                // Only update the viewed project if it's still the one being viewed.
+                setSelected(prev => (prev?._id === id ? res.data.data : prev));
                 await loadProjects();
-            } else showToast(res.data.message || 'Generation failed');
-        } catch (e) { showToast(e.response?.data?.message || 'Generation failed'); }
-        setBusy('');
+            } else sparkToast(res.data.message || 'Generation failed', 'error');
+        } catch (e) {
+            const canceled = axios.isCancel?.(e) || e.name === 'CanceledError' || e.code === 'ERR_CANCELED';
+            if (!canceled) sparkToast(e.response?.data?.message || 'Generation failed', 'error');
+        } finally {
+            clearGenTimers(id);
+            delete aborters.current[id];
+            setGenById(prev => { const n = { ...prev }; delete n[id]; return n; });
+        }
+    };
+
+    const cancelGenerate = (project) => {
+        aborters.current[project._id]?.abort();
     };
 
     const approve = async (project, approvedOptionId, editedOptions, editedQueue, continuitySummary) => {
@@ -93,15 +128,15 @@ const SparkHub = ({ apiBase, getToken }) => {
                 approvedOptionId, options: editedOptions, sceneQueue: editedQueue, continuitySummary
             }, { headers: headers() });
             if (res.data.success) {
-                showToast(res.data.message || 'Approved!');
-                setSelected(res.data.data);
+                sparkToast(res.data.message || 'Approved!', 'success');
+                setSelected(prev => (prev?._id === project._id ? res.data.data : prev));
                 await loadProjects();
                 return res.data.data;
             }
-            showToast(res.data.message || 'Approve failed');
+            sparkToast(res.data.message || 'Approve failed', 'error');
             return null;
         } catch (e) {
-            showToast(e.response?.data?.message || 'Approve failed');
+            sparkToast(e.response?.data?.message || 'Approve failed', 'error');
             return null;
         } finally {
             setBusy('');
@@ -112,18 +147,111 @@ const SparkHub = ({ apiBase, getToken }) => {
         setBusy('bible');
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/bible`, { projectBible: bible }, { headers: headers() });
-            if (res.data.success) { showToast('🧠 Project Bible saved'); setSelected(res.data.data); await loadProjects(); }
-            else showToast(res.data.message || 'Save failed');
-        } catch (e) { showToast(e.response?.data?.message || 'Save failed'); }
+            if (res.data.success) { sparkToast('🧠 Project Bible saved', 'success'); setSelected(res.data.data); await loadProjects(); }
+            else sparkToast(res.data.message || 'Save failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Save failed', 'error'); }
         setBusy('');
     };
+
+    // Atomic project patch (title/brief/language/tier/bible/sceneQueue) — used by edit modal + scene queue ops.
+    const updateProject = async (project, body) => {
+        try {
+            const res = await axios.patch(`${sparkBase}/projects/${project._id}`, body, { headers: headers() });
+            if (res.data?.success) {
+                setSelected(prev => (prev?._id === project._id ? res.data.data : prev));
+                await loadProjects();
+                return res.data.data;
+            }
+            sparkToast(res.data?.message || 'Update failed', 'error');
+            return null;
+        } catch (e) {
+            // CORS-safe fallback to PUT (same handler server-side)
+            try {
+                const res = await axios.put(`${sparkBase}/projects/${project._id}`, body, { headers: headers() });
+                if (res.data?.success) {
+                    setSelected(prev => (prev?._id === project._id ? res.data.data : prev));
+                    await loadProjects();
+                    return res.data.data;
+                }
+            } catch (e2) { /* fall through */ }
+            sparkToast(e.response?.data?.message || 'Update failed', 'error');
+            return null;
+        }
+    };
+
+    const saveSceneQueue = (project, queue) => updateProject(project, { sceneQueue: queue });
 
     const setStatus = async (project, status) => {
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/status`, { status }, { headers: headers() });
-            if (res.data.success) { showToast(`Project ${status.toLowerCase()}`); await loadProjects(); if (status !== 'ACTIVE') setSelected(null); }
-            else showToast(res.data.message || 'Status update failed');
-        } catch (e) { showToast(e.response?.data?.message || 'Status update failed'); }
+            if (res.data.success) { sparkToast(`Project ${status.toLowerCase()}`, 'success'); await loadProjects(); if (status !== 'ACTIVE') setSelected(null); }
+            else sparkToast(res.data.message || 'Status update failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Status update failed', 'error'); }
+    };
+
+    // ---------- Project management: edit / duplicate / delete ----------
+    const openEdit = (project, e) => {
+        e?.stopPropagation?.();
+        setEditForm({
+            title: project.title || '',
+            inputText: project.inputText || '',
+            language: project.projectBible?.language || 'hinglish',
+            tier: project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE'
+        });
+        setModal({ type: 'edit', project });
+    };
+
+    const saveEdit = async () => {
+        if (!editForm || !modal?.project) return;
+        const updated = await updateProject(modal.project, {
+            title: editForm.title,
+            inputText: editForm.inputText,
+            tier: editForm.tier,
+            projectBible: { language: editForm.language }
+        });
+        if (updated) { sparkToast('💾 Project saved', 'success'); setModal(null); setEditForm(null); }
+    };
+
+    const duplicateProject = async (project, e) => {
+        e?.stopPropagation?.();
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/duplicate`, {}, { headers: headers() });
+            if (res.data.success) {
+                sparkToast('📋 Project duplicated', 'success');
+                await loadProjects();
+                if (res.data.data) setSelected(res.data.data);
+            } else sparkToast(res.data.message || 'Duplicate failed', 'error');
+        } catch (err) { sparkToast(err.response?.data?.message || 'Duplicate failed', 'error'); }
+    };
+
+    const deleteProject = async () => {
+        const project = modal?.project;
+        if (!project) return;
+        try {
+            const res = await axios.delete(`${sparkBase}/projects/${project._id}`, { headers: headers() });
+            if (res.data.success) {
+                sparkToast('🗑️ Project deleted', 'info');
+                setModal(null);
+                setSelected(null); // loadProjects auto-selects the next available project
+                await loadProjects();
+            } else sparkToast(res.data.message || 'Delete failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Delete failed', 'error'); }
+    };
+
+    // ---------- Sidebar filtering ----------
+    const filteredProjects = projects.filter(p => {
+        if (modeFilter !== 'ALL' && p.mode !== modeFilter) return false;
+        if (search.trim()) {
+            const q = search.trim().toLowerCase();
+            return (p.title || '').toLowerCase().includes(q) || (p.inputText || '').toLowerCase().includes(q);
+        }
+        return true;
+    });
+
+    const sceneStats = (p) => {
+        const q = p.sceneQueue || [];
+        const ready = q.filter(s => s.imageUrl || s.audioUrl).length;
+        return { ready, total: q.length };
     };
 
     // ---------- Render ----------
@@ -142,6 +270,10 @@ const SparkHub = ({ apiBase, getToken }) => {
         );
     };
 
+    const inputStyle = { width: '100%', padding: '10px 12px', borderRadius: '8px', border: `1px solid ${BORDER}`, background: '#0B0B0E', color: '#eee', fontSize: '13px', boxSizing: 'border-box' };
+    const labelStyle = { display: 'block', color: '#bbb', fontSize: '11px', fontWeight: 'bold', margin: '10px 0 4px', letterSpacing: '0.5px' };
+    const iconBtn = { padding: '3px 7px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#bbb', fontSize: '11px', lineHeight: 1 };
+
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* ===== Header ===== */}
@@ -151,7 +283,6 @@ const SparkHub = ({ apiBase, getToken }) => {
                     <p style={{ margin: '2px 0 0', color: '#999', fontSize: '12px' }}>Autonomous AI Growth & Video Studio Engine — AI Video & Growth Studio</p>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                    {/* Simple / Advanced toggle */}
                     <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
                         {[['simple', '🎬 Simple Mode'], ['advanced', '🛠️ Advanced Studio']].map(([k, label]) => (
                             <button key={k} onClick={() => setViewMode(k)} style={{
@@ -161,7 +292,6 @@ const SparkHub = ({ apiBase, getToken }) => {
                             }}>{label}</button>
                         ))}
                     </div>
-                    {/* Eco / Pro engine switch */}
                     <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
                         {[['ECO_FREE', '🌱 Free (Eco)'], ['PRO_PAID', '💎 Paid (Pro)']].map(([k, label]) => (
                             <button key={k} onClick={() => setTier(k)} style={{
@@ -171,37 +301,76 @@ const SparkHub = ({ apiBase, getToken }) => {
                             }}>{label}</button>
                         ))}
                     </div>
-                    {/* Provider badges */}
                     <div style={{ display: 'flex', gap: '6px' }}>
                         {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}
                     </div>
                 </div>
             </div>
 
-            {toast && (
-                <div style={{ background: 'rgba(212,175,55,0.12)', border: `1px solid ${BORDER}`, color: GOLD, padding: '10px 16px', borderRadius: '10px', fontSize: '13px', fontWeight: 'bold' }}>
-                    {toast}
-                </div>
-            )}
-
-            <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
-                {/* ===== Sidebar: project history ===== */}
-                <div style={{ flex: '0 0 260px', minWidth: '220px', background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '14px', alignSelf: 'flex-start' }}>
-                    <h3 style={{ color: GOLD, fontSize: '14px', margin: '0 0 10px' }}>📁 Spark Projects</h3>
-                    {projects.length === 0 && <p style={{ color: '#777', fontSize: '12px' }}>No projects yet — create one to begin.</p>}
-                    {projects.map(p => (
-                        <div key={p._id} onClick={() => setSelected(p)} style={{
-                            padding: '10px 12px', borderRadius: '10px', cursor: 'pointer', marginBottom: '8px',
-                            background: selected?._id === p._id ? 'rgba(212,175,55,0.12)' : '#0B0B0E',
-                            border: `1px solid ${selected?._id === p._id ? BORDER : 'rgba(255,255,255,0.07)'}`
-                        }}>
-                            <div style={{ color: '#fff', fontSize: '13px', fontWeight: 'bold' }}>{p.title}</div>
-                            <div style={{ color: '#888', fontSize: '11px', marginTop: '3px' }}>
-                                {p.mode} • {p.tier === 'PRO_PAID' ? '💎 Pro' : '🌱 Eco'} • {p.status}
-                            </div>
+            <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                {/* ===== Sidebar ===== */}
+                {collapsed ? (
+                    <button onClick={() => setCollapsed(false)} style={{ ...iconBtn, padding: '14px 8px', alignSelf: 'stretch', writingMode: 'vertical-rl' }} title="Expand projects sidebar">📁 Projects »</button>
+                ) : (
+                    <div style={{ flex: '0 0 280px', minWidth: '240px', background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '14px', alignSelf: 'flex-start' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                            <h3 style={{ color: GOLD, fontSize: '14px', margin: 0 }}>📁 Spark Projects</h3>
+                            <button onClick={() => setCollapsed(true)} style={iconBtn} title="Collapse sidebar">«</button>
                         </div>
-                    ))}
-                </div>
+
+                        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 Search title / brief…" style={{ ...inputStyle, padding: '8px 10px', fontSize: '12px', marginBottom: '8px' }} />
+
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                            {MODE_FILTERS.map(([k, label]) => (
+                                <button key={k} onClick={() => setModeFilter(k)} style={{
+                                    padding: '4px 9px', borderRadius: '14px', cursor: 'pointer', fontSize: '10.5px', fontWeight: 'bold',
+                                    border: `1px solid ${modeFilter === k ? GOLD : BORDER}`,
+                                    background: modeFilter === k ? 'rgba(212,175,55,0.18)' : 'transparent',
+                                    color: modeFilter === k ? GOLD : '#999'
+                                }}>{label}</button>
+                            ))}
+                        </div>
+
+                        {filteredProjects.length === 0 && <p style={{ color: '#777', fontSize: '12px' }}>{projects.length ? 'No projects match your filters.' : 'No projects yet — create one to begin.'}</p>}
+                        {filteredProjects.map(p => {
+                            const stats = sceneStats(p);
+                            const gen = genById[p._id];
+                            return (
+                                <div key={p._id} onClick={() => setSelected(p)} style={{
+                                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer', marginBottom: '8px', position: 'relative',
+                                    background: selected?._id === p._id ? 'rgba(212,175,55,0.12)' : '#0B0B0E',
+                                    border: `1px solid ${selected?._id === p._id ? BORDER : 'rgba(255,255,255,0.07)'}`
+                                }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                                        <div style={{ color: '#fff', fontSize: '13px', fontWeight: 'bold', paddingRight: '58px' }}>{p.title}</div>
+                                        <div style={{ display: 'flex', gap: '3px', position: 'absolute', top: '8px', right: '8px' }}>
+                                            <button onClick={(e) => openEdit(p, e)} style={iconBtn} title="Edit project">✏️</button>
+                                            <button onClick={(e) => duplicateProject(p, e)} style={iconBtn} title="Duplicate project">📋</button>
+                                            <button onClick={(e) => { e.stopPropagation(); setModal({ type: 'delete', project: p }); }} style={{ ...iconBtn, color: '#ff9d9d' }} title="Delete project">🗑️</button>
+                                        </div>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '5px', alignItems: 'center' }}>
+                                        <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: 'rgba(255,255,255,0.07)', color: '#bbb' }}>{MODE_LABEL[p.mode] || p.mode}</span>
+                                        <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: p.tier === 'PRO_PAID' ? 'rgba(212,175,55,0.15)' : 'rgba(255,255,255,0.05)', color: p.tier === 'PRO_PAID' ? GOLD : '#888' }}>{p.tier === 'PRO_PAID' ? '💎 Pro' : '🌱 Eco'}</span>
+                                        {gen?.active ? (
+                                            <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: 'rgba(52,152,219,0.18)', color: '#7ec8ff', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate' }} />
+                                                {gen.stage || 'Writing…'}
+                                                <button onClick={(e) => { e.stopPropagation(); cancelGenerate(p); }} style={{ ...iconBtn, padding: '0 5px', fontSize: '9px', marginLeft: '2px' }} title="Cancel generation">✕</button>
+                                            </span>
+                                        ) : stats.total > 0 ? (
+                                            <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: stats.ready === stats.total ? 'rgba(126,226,168,0.15)' : 'rgba(241,196,15,0.12)', color: stats.ready === stats.total ? '#7ee2a8' : '#f1c40f', fontWeight: 'bold' }}>
+                                                {stats.ready}/{stats.total} {stats.ready === stats.total ? 'Ready' : 'Pending'}
+                                            </span>
+                                        ) : (
+                                            <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', color: '#888' }}>{p.status}</span>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
 
                 {/* ===== Main content ===== */}
                 <div style={{ flex: '1 1 520px', minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -213,6 +382,9 @@ const SparkHub = ({ apiBase, getToken }) => {
                                 project={selected}
                                 tier={tier}
                                 busy={busy}
+                                genActive={!!genById[selected?._id]?.active}
+                                genStage={genById[selected?._id]?.stage}
+                                onCancelGenerate={cancelGenerate}
                                 onCreate={createProject}
                                 onGenerate={generate}
                                 onApprove={approve}
@@ -221,6 +393,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                 sparkBase={sparkBase}
                                 getToken={getToken}
                                 renderBusy={renderBusy}
+                                onEditProject={openEdit}
                             />
                         )
                     ) : (
@@ -233,10 +406,12 @@ const SparkHub = ({ apiBase, getToken }) => {
                             sparkBase={sparkBase}
                             getToken={getToken}
                             renderBusy={renderBusy}
+                            onUpdateQueue={saveSceneQueue}
+                            onEditProject={openEdit}
                         />
                     )}
 
-                    {/* ===== Phase 2 scene assets (Simple + Advanced preview) ===== */}
+                    {/* ===== Scene assets (Simple + Advanced preview) ===== */}
                     {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.sceneQueue?.length > 0 && (
                         <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} />
                     )}
@@ -245,6 +420,61 @@ const SparkHub = ({ apiBase, getToken }) => {
                     {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
                 </div>
             </div>
+
+            {/* ===== Edit Project Modal ===== */}
+            {modal?.type === 'edit' && editForm && (
+                <div onClick={() => setModal(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '20px', width: 'min(480px, 94vw)', maxHeight: '88vh', overflowY: 'auto' }}>
+                        <h3 style={{ color: GOLD, margin: '0 0 4px', fontSize: '16px' }}>✏️ Edit Project</h3>
+                        <p style={{ color: '#888', fontSize: '11px', margin: '0 0 8px' }}>{modal.project?.title}</p>
+                        <label style={labelStyle}>PROJECT TITLE</label>
+                        <input style={inputStyle} value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} />
+                        <label style={labelStyle}>BRIEF / STORY PROMPT</label>
+                        <textarea style={{ ...inputStyle, minHeight: '90px', resize: 'vertical' }} value={editForm.inputText} onChange={e => setEditForm({ ...editForm, inputText: e.target.value })} placeholder="What should this video be about?" />
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                            <div>
+                                <label style={labelStyle}>LANGUAGE</label>
+                                <select style={inputStyle} value={editForm.language} onChange={e => setEditForm({ ...editForm, language: e.target.value })}>
+                                    <option value="hinglish">Hinglish</option><option value="hindi">Hindi</option><option value="english">English</option>
+                                    <option value="marathi">Marathi</option><option value="gujarati">Gujarati</option>
+                                    <option value="tamil">Tamil</option><option value="telugu">Telugu</option>
+                                    <option value="punjabi">Punjabi</option><option value="spanish">Spanish</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style={labelStyle}>ENGINE TIER</label>
+                                <select style={inputStyle} value={editForm.tier} onChange={e => setEditForm({ ...editForm, tier: e.target.value })}>
+                                    <option value="ECO_FREE">🌱 Eco (Free)</option>
+                                    <option value="PRO_PAID">💎 Pro (Paid)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+                            <button onClick={saveEdit} style={{ flex: 1, padding: '11px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '13px' }}>💾 Save Changes</button>
+                            <button onClick={() => setModal(null)} style={{ padding: '11px 18px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontSize: '13px' }}>Cancel</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ===== Delete Confirmation Modal ===== */}
+            {modal?.type === 'delete' && (
+                <div onClick={() => setModal(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: CARD, border: '1px solid rgba(255,107,107,0.4)', borderRadius: '16px', padding: '22px', width: 'min(420px, 92vw)', textAlign: 'center' }}>
+                        <div style={{ fontSize: '34px' }}>🗑️</div>
+                        <h3 style={{ color: '#fff', margin: '10px 0 6px', fontSize: '16px' }}>Delete this project?</h3>
+                        <p style={{ color: '#999', fontSize: '12.5px', lineHeight: 1.6, margin: '0 0 4px' }}><b style={{ color: GOLD }}>{modal.project?.title}</b> and its scene queue will be permanently removed. Rendered cloud assets are kept but unlinked.</p>
+                        <p style={{ color: '#666', fontSize: '11px', margin: '0 0 16px' }}>This cannot be undone.</p>
+                        <div style={{ display: 'flex', gap: '10px' }}>
+                            <button onClick={deleteProject} style={{ flex: 1, padding: '11px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#ff6b6b,#c0392b)', color: '#fff', fontWeight: 'bold', fontSize: '13px' }}>Yes, Delete</button>
+                            <button onClick={() => setModal(null)} style={{ flex: 1, padding: '11px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontSize: '13px' }}>Cancel</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <style>{`@keyframes sparkPulse { from { opacity: .4 } to { opacity: 1 } } @keyframes sparkSpin { to { transform: rotate(360deg) } }`}</style>
+            <SparkToast />
         </div>
     );
 };

@@ -10,7 +10,7 @@ const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 
-const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sparkBase, getToken, renderBusy }) => {
+const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sparkBase, getToken, renderBusy, onUpdateQueue, onEditProject }) => {
     const [bible, setBible] = useState(null);
     const [queue, setQueue] = useState([]);
 
@@ -37,15 +37,44 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
 
     const statusColor = { pending: '#f1c40f', processing: '#3498db', generating: '#3498db', done: '#7ee2a8', ready: '#7ee2a8', failed: '#ff6b6b' };
 
+    // Queue ops — persist atomically via PATCH /projects/:id (onUpdateQueue), disabled while rendering.
+    const queueLocked = !!renderBusy || busy === 'approve';
+    const persistQueue = async (q) => {
+        const renumbered = q.map((s, i) => ({ ...s, sceneNumber: i + 1 }));
+        setQueue(renumbered);
+        if (onUpdateQueue) await onUpdateQueue(project, renumbered);
+    };
+    const moveScene = async (i, dir) => {
+        const j = i + dir;
+        if (j < 0 || j >= queue.length || queueLocked) return;
+        const q = [...queue]; [q[i], q[j]] = [q[j], q[i]];
+        await persistQueue(q);
+    };
+    const deleteScene = async (i) => {
+        if (queueLocked) return;
+        await persistQueue(queue.filter((_, idx) => idx !== i));
+    };
+    const addScene = async () => {
+        if (queueLocked) return;
+        await persistQueue([...queue, {
+            sceneNumber: queue.length + 1, durationSec: 6, visualType: 'CINEMATIC_BROLL',
+            onScreenText: '', voiceover: '', visualPrompt: '', status: 'pending',
+            assetUrl: '', imageUrl: '', audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
+        }]);
+    };
+
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* ===== Project Bible Editor ===== */}
             <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🧠 Project Bible — persistent memory</h3>
-                    <button onClick={() => onSaveBible(project, bible)} disabled={busy === 'bible' || !bible} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
-                        {busy === 'bible' ? 'Saving…' : '💾 Save Bible'}
-                    </button>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                        {onEditProject && <button onClick={() => onEditProject(project)} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>✏️ Edit Project</button>}
+                        <button onClick={() => onSaveBible(project, bible)} disabled={busy === 'bible' || !bible} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
+                            {busy === 'bible' ? 'Saving…' : '💾 Save Bible'}
+                        </button>
+                    </div>
                 </div>
                 <p style={{ color: '#888', fontSize: '11px', margin: '6px 0 0' }}>This memory persists across every generation until the project is marked Completed or Deleted — clips never lose consistency.</p>
 
@@ -121,9 +150,12 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                 <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                         <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🎞️ Scene Queue — {queue.length} scenes</h3>
-                        <button onClick={() => onApprove(project, project.approvedOptionId || project.options?.[0]?.id, null, queue, bible?.continuitySummary || '')} disabled={busy === 'approve' || renderBusy} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#7ee2a8,#4caf7d)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (busy === 'approve' || renderBusy) ? 0.6 : 1 }}>
-                            {busy === 'approve' ? 'Saving…' : renderBusy ? '⏳ Rendering…' : '✅ Save Queue & Lock'}
-                        </button>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <button onClick={addScene} disabled={queueLocked} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: queueLocked ? 'not-allowed' : 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: queueLocked ? 0.5 : 1 }}>＋ Add Scene</button>
+                            <button onClick={() => onApprove(project, project.approvedOptionId || project.options?.[0]?.id, null, queue, bible?.continuitySummary || '')} disabled={busy === 'approve' || renderBusy} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#7ee2a8,#4caf7d)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (busy === 'approve' || renderBusy) ? 0.6 : 1 }}>
+                                {busy === 'approve' ? 'Saving…' : renderBusy ? '⏳ Rendering…' : '✅ Save Queue & Lock'}
+                            </button>
+                        </div>
                     </div>
                     <p style={{ color: '#888', fontSize: '11px', margin: '6px 0 12px' }}>Edit each 5–8 sec scene's visual prompt, voiceover & on-screen text. Use the Scene Assets panel below to render 9:16 keyframes + MP3 voiceovers.</p>
 
@@ -139,6 +171,11 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                                     {['pending', 'generating', 'ready', 'failed'].map(t => <option key={t} value={t}>{t.toUpperCase()}</option>)}
                                 </select>
                                 {s.assetUrl && <a href={s.assetUrl} target="_blank" rel="noreferrer" style={{ color: GOLD, fontSize: '11px' }}>🎬 asset ↗</a>}
+                                <span style={{ marginLeft: 'auto', display: 'flex', gap: '4px' }}>
+                                    <button onClick={() => moveScene(i, -1)} disabled={i === 0 || queueLocked} style={{ padding: '4px 8px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px' }} title="Move up">↑</button>
+                                    <button onClick={() => moveScene(i, 1)} disabled={i === queue.length - 1 || queueLocked} style={{ padding: '4px 8px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px' }} title="Move down">↓</button>
+                                    <button onClick={() => deleteScene(i)} disabled={queueLocked} style={{ padding: '4px 8px', border: '1px solid rgba(255,107,107,0.4)', borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,107,107,0.08)', color: '#ff9d9d', fontSize: '11px' }} title="Delete scene">🗑️</button>
+                                </span>
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                                 <div>

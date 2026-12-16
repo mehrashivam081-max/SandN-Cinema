@@ -134,6 +134,108 @@ router.post('/projects/:id/generate', async (req, res) => {
     }
 });
 
+// Sanitize a sceneQueue payload (shared by approve + PATCH)
+const SCENE_STATUSES = ['pending', 'processing', 'generating', 'done', 'ready', 'failed'];
+const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQueue : []).slice(0, 60).map((s, i) => ({
+    sceneNumber: Number(s.sceneNumber) || i + 1,
+    durationSec: Number(s.durationSec) || 6,
+    visualType: cleanStr(s.visualType, 60) || 'CINEMATIC_BROLL',
+    onScreenText: cleanStr(s.onScreenText, 500),
+    voiceover: cleanStr(s.voiceover, 2000),
+    visualPrompt: cleanStr(s.visualPrompt, 2000),
+    status: SCENE_STATUSES.includes(s.status) ? s.status : 'pending',
+    assetUrl: cleanStr(s.assetUrl, 1000),
+    imageUrl: cleanStr(s.imageUrl, 1000),
+    audioUrl: cleanStr(s.audioUrl, 1000),
+    errorMessage: cleanStr(s.errorMessage, 1000),
+    providerUsed: cleanStr(s.providerUsed, 200),
+    voice: cleanStr(s.voice, 80),
+    rate: Number(s.rate) || 0,
+    pitch: Number(s.pitch) || 0
+}));
+
+// PATCH|PUT /api/spark/projects/:id — atomic update of title/brief/language/tier/bible/sceneQueue
+const updateProject = async (req, res) => {
+    try {
+        const project = await SparkProject.findById(req.params.id);
+        if (!project) return res.json({ success: false, message: 'Project not found.' });
+        if (project.status === 'DELETED') return res.json({ success: false, message: 'Project is deleted.' });
+
+        const { title, inputText, inputMeta, tier, projectBible, sceneQueue } = req.body || {};
+        const $set = {};
+
+        if (title !== undefined) {
+            const t = cleanStr(title, 200);
+            if (!t) return res.json({ success: false, message: 'Title cannot be empty.' });
+            $set.title = t;
+        }
+        if (inputText !== undefined) $set.inputText = cleanStr(inputText, 20000);
+        if (inputMeta && typeof inputMeta === 'object') $set.inputMeta = inputMeta;
+        if (tier !== undefined) $set.tier = tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+        if (projectBible && typeof projectBible === 'object') {
+            const b = projectBible;
+            $set.projectBible = {
+                targetAudience: cleanStr(b.targetAudience, 300) || project.projectBible.targetAudience,
+                language: cleanStr(b.language, 40) || project.projectBible.language,
+                tone: cleanStr(b.tone, 200) || project.projectBible.tone,
+                familySafeRomanticMode: b.familySafeRomanticMode !== undefined ? !!b.familySafeRomanticMode : project.projectBible.familySafeRomanticMode,
+                characterName: cleanStr(b.characterName, 120),
+                characterFaceUrl: cleanStr(b.characterFaceUrl, 1000),
+                visualStyle: cleanStr(b.visualStyle, 300) || project.projectBible.visualStyle,
+                continuitySummary: cleanStr(b.continuitySummary, 2000)
+            };
+        }
+        if (Array.isArray(sceneQueue)) $set.sceneQueue = sanitizeSceneQueue(sceneQueue);
+
+        if (!Object.keys($set).length) return res.json({ success: false, message: 'Nothing to update.' });
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
+        res.json({ success: true, message: 'Project updated.', data: updated });
+    } catch (e) {
+        console.error('Spark update error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to update project.' });
+    }
+};
+router.patch('/projects/:id', updateProject);
+router.put('/projects/:id', updateProject);
+
+// DELETE /api/spark/projects/:id — remove project (cloud assets are left as-is; never fails on cleanup)
+router.delete('/projects/:id', async (req, res) => {
+    try {
+        const deleted = await SparkProject.findByIdAndDelete(req.params.id);
+        if (!deleted) return res.json({ success: false, message: 'Project not found.' });
+        res.json({ success: true, message: 'Project deleted.' });
+    } catch (e) {
+        console.error('Spark delete error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to delete project.' });
+    }
+});
+
+// POST /api/spark/projects/:id/duplicate — clone with fresh render state
+router.post('/projects/:id/duplicate', async (req, res) => {
+    try {
+        const src = await SparkProject.findById(req.params.id);
+        if (!src) return res.json({ success: false, message: 'Project not found.' });
+        if (src.status === 'DELETED') return res.json({ success: false, message: 'Cannot duplicate a deleted project.' });
+
+        const clone = src.toObject();
+        delete clone._id; delete clone.__v; delete clone.createdAt; delete clone.updatedAt;
+        clone.title = `${src.title} (Copy)`.slice(0, 200);
+        clone.status = 'ACTIVE';
+        clone.approvedOptionId = '';
+        clone.lastProviders = {};
+        clone.translation = {};
+        clone.sceneQueue = sanitizeSceneQueue((src.sceneQueue || []).map(s => ({
+            ...s, status: 'pending', assetUrl: '', imageUrl: '', audioUrl: '', errorMessage: '', providerUsed: ''
+        })));
+
+        const created = await SparkProject.create(clone);
+        res.json({ success: true, message: 'Project duplicated.', data: created });
+    } catch (e) {
+        console.error('Spark duplicate error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to duplicate project.' });
+    }
+});
+
 // PUT /api/spark/projects/:id/approve — save inline edits, lock option, queue scenes
 router.put('/projects/:id/approve', async (req, res) => {
     try {

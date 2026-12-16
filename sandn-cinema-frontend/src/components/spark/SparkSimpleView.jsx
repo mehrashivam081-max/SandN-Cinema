@@ -34,7 +34,7 @@ const MODES = [
     }
 ];
 
-const SparkSimpleView = ({ project, tier, busy, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken, renderBusy }) => {
+const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGenerate, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken, renderBusy, onEditProject }) => {
     const [showCreate, setShowCreate] = useState(null); // mode key being configured
     const [form, setForm] = useState({ title: '', targetAudience: '', language: 'hinglish', tone: 'premium emotional', characterFaceUrl: '', inputText: '', targetLanguage: '' });
     const [edited, setEdited] = useState({}); // optionId -> {hookLine, fullScript} drafts
@@ -196,12 +196,23 @@ const SparkSimpleView = ({ project, tier, busy, onCreate, onGenerate, onApprove,
                             </p>
                         </div>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            {onEditProject && (
+                                <button onClick={() => onEditProject(project)} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontSize: '12px', fontWeight: 'bold' }}>✏️ Edit</button>
+                            )}
                             {onNewProject && (
                                 <button onClick={onNewProject} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>＋ New Project</button>
                             )}
-                            <button onClick={() => onGenerate(project)} disabled={busy === 'generate'} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
-                                {busy === 'generate' ? '✨ AI Writing…' : project.options?.length ? '🔄 Regenerate' : '✨ Generate with AI'}
+                            <button onClick={() => onGenerate(project)} disabled={genActive} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: genActive ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: genActive ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                {genActive ? (
+                                    <>
+                                        <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', border: '2px solid #0B0B0E', borderTopColor: 'transparent', animation: 'sparkSpin 0.8s linear infinite' }} />
+                                        {genStage || 'AI Writing…'}
+                                    </>
+                                ) : (project.options?.length ? '🔄 Regenerate' : '✨ Generate with AI')}
                             </button>
+                            {genActive && onCancelGenerate && (
+                                <button onClick={() => onCancelGenerate(project)} style={{ padding: '10px 14px', border: '1px solid #ff6b6b', borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#ff6b6b', fontSize: '12px', fontWeight: 'bold' }}>✕ Cancel</button>
+                            )}
                             {project.status === 'ACTIVE' && (
                                 <>
                                     <button onClick={() => onStatus(project, 'COMPLETED')} style={{ padding: '10px 14px', border: `1px solid #7ee2a8`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#7ee2a8', fontSize: '12px' }}>✅ Complete</button>
