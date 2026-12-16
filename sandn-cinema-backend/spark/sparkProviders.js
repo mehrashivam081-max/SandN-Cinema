@@ -2,20 +2,20 @@ const axios = require('axios');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Pluggable AI Provider Registry
-// Eco tier:  Gemini 2.5 Flash (→2.0 fallback) + Groq Llama 3.3 70B (→3.1 8B fallback)
+// Eco tier:  Gemini Flash (auto-resolved) + Groq chat model (auto-resolved)
 // Pro tier:  OpenAI (optional — falls back to Eco gracefully)
 // Add new providers here ONLY — routes/AI logic never change.
 // ==========================================
 
 const PROVIDERS = {
     gemini: {
-        name: 'Google Gemini 2.5 Flash',
+        name: 'Google Gemini Flash',
         envKey: 'GEMINI_API_KEY',
         tier: 'ECO_FREE',
         isConfigured: () => !!process.env.GEMINI_API_KEY
     },
     groq: {
-        name: 'Groq Llama 3.3 70B',
+        name: 'Groq Chat Model',
         envKey: 'GROQ_API_KEY',
         tier: 'ECO_FREE',
         isConfigured: () => !!process.env.GROQ_API_KEY
@@ -52,7 +52,7 @@ const pickProvider = (tier) => {
     return null;
 };
 
-// ---------- Low-level callers (all return parsed JSON object) ----------
+// ---------- Error helpers ----------
 
 const isModelUnavailableError = (err) => {
     const status = err?.response?.status;
@@ -75,53 +75,159 @@ const enrichProviderError = (providerKey, err) => {
     return enriched;
 };
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+// ---------- Dynamic model resolvers (in-memory cached) ----------
 
-const callGemini = async (systemPrompt, userPrompt) => {
-    let lastErr = null;
-    for (const model of GEMINI_MODELS) {
-        try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
-            const res = await axios.post(url, {
-                systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ parts: [{ text: userPrompt }] }],
-                generationConfig: { responseMimeType: 'application/json', temperature: 0.8 }
-            }, { timeout: 60000 });
-            const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-            return JSON.parse(text);
-        } catch (e) {
-            lastErr = e;
-            if (!isModelUnavailableError(e)) throw enrichProviderError('gemini', e);
-        }
-    }
-    throw enrichProviderError('gemini', lastErr);
+const MODEL_CACHE = { gemini: null, groq: null }; // null = not fetched yet, [] = fetched but none usable
+
+const GEMINI_EXCLUDED = /embedding|aqa|image|tts|native-audio|live|robotics|computer-use|imagen/i;
+const geminiVersionScore = (name) => {
+    const m = name.match(/gemini-(\d+)\.(\d+)/);
+    return m ? (Number(m[1]) * 100) + Number(m[2]) : 0;
 };
 
-const callGroq = async (systemPrompt, userPrompt) => {
+const resolveGeminiModels = async () => {
+    if (MODEL_CACHE.gemini) return MODEL_CACHE.gemini;
+    const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}`, { timeout: 30000 });
+    const models = Array.isArray(res.data?.models) ? res.data.models : [];
+    const usable = models.filter(m => {
+        const name = String(m?.name || '').replace(/^models\//, '');
+        if (!name.startsWith('gemini') || GEMINI_EXCLUDED.test(name)) return false;
+        const methods = m?.supportedGenerationMethods;
+        return Array.isArray(methods) ? methods.includes('generateContent') : true;
+    }).map(m => String(m.name).replace(/^models\//, ''));
+
+    usable.sort((a, b) => {
+        const av = geminiVersionScore(a);
+        const bv = geminiVersionScore(b);
+        if (av !== bv) return bv - av;
+        const aFlash = a.includes('flash') ? 1 : 0;
+        const bFlash = b.includes('flash') ? 1 : 0;
+        if (aFlash !== bFlash) return bFlash - aFlash;
+        return a.localeCompare(b);
+    });
+
+    MODEL_CACHE.gemini = usable.slice(0, 8);
+    return MODEL_CACHE.gemini;
+};
+
+const GROQ_EXCLUDED = /whisper|guard|safeguard|prompt-guard|tts|orpheus|playai|embed/i;
+const groqModelId = (m) => (typeof m === 'string' ? m : m?.id);
+const groqModelScore = (id) => {
+    let score = 0;
+    if (id === 'llama-3.3-70b-versatile') score += 1000;
+    if (id.includes('llama-4')) score += 900;
+    if (id.includes('llama-3.3')) score += 800;
+    if (id.includes('qwen')) score += 700;
+    if (id.includes('llama')) score += 600;
+    if (id.includes('mixtral') || id.includes('gemma')) score += 500;
+    if (id.includes('70b')) score += 60;
+    else if (id.includes('32b') || id.includes('30b')) score += 40;
+    else if (id.includes('8b') || id.includes('mini')) score += 10;
+    return score;
+};
+
+const resolveGroqModels = async () => {
+    if (MODEL_CACHE.groq) return MODEL_CACHE.groq;
+    const res = await axios.get('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+        timeout: 30000
+    });
+    const raw = Array.isArray(res.data?.data) ? res.data.data : (Array.isArray(res.data) ? res.data : []);
+    const usable = raw
+        .filter(m => {
+            const id = groqModelId(m);
+            const active = typeof m === 'object' ? m.active !== false : true;
+            return id && active && !GROQ_EXCLUDED.test(id);
+        })
+        .map(groqModelId);
+
+    usable.sort((a, b) => groqModelScore(b) - groqModelScore(a) || a.localeCompare(b));
+    MODEL_CACHE.groq = usable.slice(0, 8);
+    return MODEL_CACHE.groq;
+};
+
+// ---------- Generic model-fallback caller ----------
+
+const callWithModelFallback = async ({ providerKey, preferredModels, lastResortModels, resolveModels, request }) => {
+    const queue = [...preferredModels];
+    const tried = new Set();
     let lastErr = null;
-    for (const model of GROQ_MODELS) {
+    let didResolve = false;
+
+    while (queue.length) {
+        const model = queue.shift();
+        if (tried.has(model)) continue;
+        tried.add(model);
         try {
-            const res = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-                model,
-                response_format: { type: 'json_object' },
-                temperature: 0.8,
-                messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userPrompt }
-                ]
-            }, {
-                headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-                timeout: 60000
-            });
-            return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+            return await request(model);
         } catch (e) {
             lastErr = e;
-            if (!isModelUnavailableError(e)) throw enrichProviderError('groq', e);
+            if (!isModelUnavailableError(e)) throw enrichProviderError(providerKey, e);
+
+            if (!didResolve) {
+                didResolve = true;
+                try {
+                    const dynamicModels = await resolveModels();
+                    for (const m of dynamicModels) {
+                        if (m && !tried.has(m) && !queue.includes(m)) queue.push(m);
+                    }
+                } catch (resolveErr) {
+                    lastErr = resolveErr;
+                    console.warn(`⚠️ Spark ${providerKey} model discovery failed:`, enrichProviderError(providerKey, resolveErr).message);
+                }
+            }
+            for (const m of lastResortModels) {
+                if (m && !tried.has(m) && !queue.includes(m)) queue.push(m);
+            }
         }
     }
-    throw enrichProviderError('groq', lastErr);
+    throw enrichProviderError(providerKey, lastErr);
 };
+
+// ---------- Provider request helpers ----------
+
+const requestGemini = async (model, systemPrompt, userPrompt) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
+    const res = await axios.post(url, {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ parts: [{ text: userPrompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.8 }
+    }, { timeout: 60000 });
+    const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    return JSON.parse(text);
+};
+
+const requestGroq = async (model, systemPrompt, userPrompt) => {
+    const res = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+        model,
+        response_format: { type: 'json_object' },
+        temperature: 0.8,
+        messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+        ]
+    }, {
+        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 60000
+    });
+    return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
+};
+
+const callGemini = (systemPrompt, userPrompt) => callWithModelFallback({
+    providerKey: 'gemini',
+    preferredModels: ['gemini-2.5-flash'],
+    lastResortModels: ['gemini-2.0-flash'],
+    resolveModels: resolveGeminiModels,
+    request: (model) => requestGemini(model, systemPrompt, userPrompt)
+});
+
+const callGroq = (systemPrompt, userPrompt) => callWithModelFallback({
+    providerKey: 'groq',
+    preferredModels: ['llama-3.3-70b-versatile'],
+    lastResortModels: ['llama-3.1-8b-instant'],
+    resolveModels: resolveGroqModels,
+    request: (model) => requestGroq(model, systemPrompt, userPrompt)
+});
 
 const callOpenAI = async (systemPrompt, userPrompt) => {
     try {
@@ -158,18 +264,22 @@ const chatJSON = async (tier, systemPrompt, userPrompt) => {
         err.friendly = true;
         throw err;
     }
-    let lastErr = null;
+
+    const providerErrors = [];
     for (const key of usable) {
         try {
             const data = await CALLERS[key](systemPrompt, userPrompt);
             return { data, provider: key };
         } catch (e) {
-            lastErr = enrichProviderError(key, e);
-            console.warn(`⚠️ Spark provider ${lastErr.provider || key} failed:`, lastErr.message);
+            const enriched = enrichProviderError(key, e);
+            providerErrors.push(enriched.message);
+            console.warn(`⚠️ Spark provider ${enriched.provider || key} failed:`, enriched.message);
         }
     }
-    const err = new Error(`All AI providers failed. Last error: ${lastErr?.message || 'unknown'}`);
+
+    const err = new Error(`All AI providers failed: ${providerErrors.join(' | ') || 'unknown'}`);
     err.friendly = true;
+    err.providerErrors = providerErrors;
     throw err;
 };
 
