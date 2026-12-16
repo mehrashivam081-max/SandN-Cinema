@@ -94,4 +94,19 @@ const sparkProjectSchema = new mongoose.Schema({
 
 sparkProjectSchema.index({ status: 1, updatedAt: -1 });
 
-module.exports = mongoose.models.SparkProject || mongoose.model('SparkProject', sparkProjectSchema);
+// ==========================================
+// Phase 2.8 — Reusable Snevio Brand Asset library
+// Real app screenshots / studio photos applied to scenes in 1 click.
+// ==========================================
+const sparkBrandAssetSchema = new mongoose.Schema({
+    label: { type: String, default: '', maxlength: 120 },
+    category: { type: String, enum: ['APP_UI', 'STUDIO', 'LOGO', 'OTHER'], default: 'OTHER' },
+    url: { type: String, required: true },
+    mimeType: { type: String, default: 'image/jpeg' },
+    createdBy: { type: String, default: '' }
+}, { timestamps: true });
+
+const SparkProject = mongoose.models.SparkProject || mongoose.model('SparkProject', sparkProjectSchema);
+SparkProject.SparkBrandAsset = mongoose.models.SparkBrandAsset || mongoose.model('SparkBrandAsset', sparkBrandAssetSchema);
+
+module.exports = SparkProject;

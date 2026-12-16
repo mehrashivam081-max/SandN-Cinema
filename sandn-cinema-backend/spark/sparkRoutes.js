@@ -1,7 +1,9 @@
 const express = require('express');
+const path = require('path');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const SparkProject = require('./sparkModels');
+const SparkBrandAsset = SparkProject.SparkBrandAsset;
 const { runSparkPipeline } = require('./sparkAiRouter');
 const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES } = require('./sparkMedia');
@@ -496,6 +498,81 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-image', sparkUpload.any(), 
     } catch (e) {
         console.error('Spark scene image upload error:', e.message);
         res.status(500).json({ success: false, message: `Image upload failed: ${e.message}` });
+    }
+});
+
+// ---------- Phase 2.8: Snevio Brand Asset library ----------
+
+const BRAND_CATEGORIES = ['APP_UI', 'STUDIO', 'LOGO', 'OTHER'];
+
+// GET /api/spark/brand-assets — list saved brand assets (newest first)
+router.get('/brand-assets', async (req, res) => {
+    try {
+        const assets = await SparkBrandAsset.find({}).sort({ createdAt: -1 }).limit(60).lean();
+        res.json({ success: true, data: assets });
+    } catch (e) {
+        console.error('Spark brand-assets list error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to load brand assets.' });
+    }
+});
+
+// POST /api/spark/brand-assets — upload image -> S3 spark/brand-assets/ + DB record
+router.post('/brand-assets', sparkUpload.any(), async (req, res) => {
+    try {
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Image file is required (field: file).' });
+        if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed.' });
+        const label = cleanStr(req.body?.label, 120) || path.parse(file.originalname || 'asset').name || 'Brand asset';
+        const category = BRAND_CATEGORIES.includes(String(req.body?.category || '').toUpperCase())
+            ? String(req.body.category).toUpperCase() : 'OTHER';
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/brand-assets', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+        const asset = await SparkBrandAsset.create({
+            label, category, url: saved.url, mimeType: file.mimetype || 'image/jpeg', createdBy: req.user?.mobile || ''
+        });
+        res.json({ success: true, message: 'Brand asset saved.', data: asset });
+    } catch (e) {
+        console.error('Spark brand-assets upload error:', e.message);
+        res.status(500).json({ success: false, message: `Brand asset upload failed: ${e.message}` });
+    }
+});
+
+// DELETE /api/spark/brand-assets/:assetId — remove DB record (S3 object is left in place)
+router.delete('/brand-assets/:assetId', async (req, res) => {
+    try {
+        const deleted = await SparkBrandAsset.findByIdAndDelete(req.params.assetId);
+        if (!deleted) return res.json({ success: false, message: 'Asset not found.' });
+        res.json({ success: true, message: 'Brand asset deleted.' });
+    } catch (e) {
+        console.error('Spark brand-assets delete error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to delete brand asset.' });
+    }
+});
+
+// POST /api/spark/projects/:id/scenes/:sceneIndex/use-brand-asset  body: { assetId } or { url }
+router.post('/projects/:id/scenes/:sceneIndex/use-brand-asset', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const idx = Number(req.params.sceneIndex);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+
+        let url = cleanStr(req.body?.url, 1000);
+        if (!url && req.body?.assetId) {
+            const asset = await SparkBrandAsset.findById(req.body.assetId).lean();
+            if (!asset) return res.json({ success: false, message: 'Brand asset not found.' });
+            url = asset.url;
+        }
+        if (!url) return res.json({ success: false, message: 'assetId or url is required.' });
+
+        scene.imageUrl = url;
+        scene.providerUsed = 'brand-asset';
+        scene.errorMessage = '';
+        scene.status = scene.audioUrl ? 'ready' : (scene.status === 'failed' ? 'pending' : scene.status);
+        await persistScene(project._id, idx, scene);
+        res.json({ success: true, message: 'Brand asset applied to scene.', data: project });
+    } catch (e) {
+        console.error('Spark use-brand-asset error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to apply brand asset: ${e.message}` });
     }
 });
 

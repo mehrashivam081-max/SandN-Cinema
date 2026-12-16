@@ -1,4 +1,10 @@
 const axios = require('axios');
+const { keyPool, withKeyRotation } = require('./sparkFailover');
+
+// Key pools — supports GEMINI_API_KEYS="k1,k2" or single GEMINI_API_KEY (same for GROQ/OPENAI).
+const geminiKeys = () => keyPool('GEMINI_API_KEYS', 'GEMINI_API_KEY');
+const groqKeys = () => keyPool('GROQ_API_KEYS', 'GROQ_API_KEY');
+const openaiKeys = () => keyPool('OPENAI_API_KEYS', 'OPENAI_API_KEY');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Pluggable AI Provider Registry
@@ -10,21 +16,21 @@ const axios = require('axios');
 const PROVIDERS = {
     gemini: {
         name: 'Google Gemini Flash',
-        envKey: 'GEMINI_API_KEY',
+        envKey: 'GEMINI_API_KEY(S)',
         tier: 'ECO_FREE',
-        isConfigured: () => !!process.env.GEMINI_API_KEY
+        isConfigured: () => geminiKeys().length > 0
     },
     groq: {
         name: 'Groq Chat Model',
-        envKey: 'GROQ_API_KEY',
+        envKey: 'GROQ_API_KEY(S)',
         tier: 'ECO_FREE',
-        isConfigured: () => !!process.env.GROQ_API_KEY
+        isConfigured: () => groqKeys().length > 0
     },
     openai: {
         name: 'OpenAI GPT-4o-mini',
-        envKey: 'OPENAI_API_KEY',
+        envKey: 'OPENAI_API_KEY(S)',
         tier: 'PRO_PAID',
-        isConfigured: () => !!process.env.OPENAI_API_KEY
+        isConfigured: () => openaiKeys().length > 0
     }
 };
 
@@ -39,8 +45,8 @@ const getProviderStatus = () => {
     for (const [key, p] of Object.entries(PROVIDERS)) {
         status[key] = { name: p.name, tier: p.tier, configured: p.isConfigured() };
     }
-    status.ecoReady = !!(process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY);
-    status.proReady = !!(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY);
+    status.ecoReady = geminiKeys().length > 0 || groqKeys().length > 0;
+    status.proReady = openaiKeys().length > 0 || geminiKeys().length > 0 || groqKeys().length > 0;
     return status;
 };
 
@@ -55,8 +61,9 @@ const pickProvider = (tier) => {
 // ---------- Error helpers ----------
 
 const isModelUnavailableError = (err) => {
-    const status = err?.response?.status;
-    const raw = JSON.stringify(err?.response?.data || {}).toLowerCase();
+    const status = err?.response?.status || err?.status;
+    const data = err?.response?.data || err?.cause?.response?.data;
+    const raw = JSON.stringify(data || {}).toLowerCase();
     return status === 404 || raw.includes('model_not_found') || raw.includes('not found') || raw.includes('no such model') || raw.includes('does not exist');
 };
 
@@ -85,9 +92,9 @@ const geminiVersionScore = (name) => {
     return m ? (Number(m[1]) * 100) + Number(m[2]) : 0;
 };
 
-const resolveGeminiModels = async () => {
+const resolveGeminiModels = async (apiKey) => {
     if (MODEL_CACHE.gemini) return MODEL_CACHE.gemini;
-    const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}`, { timeout: 30000 });
+    const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, { timeout: 30000 });
     const models = Array.isArray(res.data?.models) ? res.data.models : [];
     const usable = models.filter(m => {
         const name = String(m?.name || '').replace(/^models\//, '');
@@ -126,10 +133,10 @@ const groqModelScore = (id) => {
     return score;
 };
 
-const resolveGroqModels = async () => {
+const resolveGroqModels = async (apiKey) => {
     if (MODEL_CACHE.groq) return MODEL_CACHE.groq;
     const res = await axios.get('https://api.groq.com/openai/v1/models', {
-        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+        headers: { Authorization: `Bearer ${apiKey}` },
         timeout: 30000
     });
     const raw = Array.isArray(res.data?.data) ? res.data.data : (Array.isArray(res.data) ? res.data : []);
@@ -186,8 +193,8 @@ const callWithModelFallback = async ({ providerKey, preferredModels, lastResortM
 
 // ---------- Provider request helpers ----------
 
-const requestGemini = async (model, systemPrompt, userPrompt) => {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
+const requestGemini = async (model, systemPrompt, userPrompt, apiKey) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const res = await axios.post(url, {
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ parts: [{ text: userPrompt }] }],
@@ -197,7 +204,7 @@ const requestGemini = async (model, systemPrompt, userPrompt) => {
     return JSON.parse(text);
 };
 
-const requestGroq = async (model, systemPrompt, userPrompt) => {
+const requestGroq = async (model, systemPrompt, userPrompt, apiKey) => {
     const res = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
         model,
         response_format: { type: 'json_object' },
@@ -207,29 +214,30 @@ const requestGroq = async (model, systemPrompt, userPrompt) => {
             { role: 'user', content: userPrompt }
         ]
     }, {
-        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         timeout: 60000
     });
     return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
 };
 
-const callGemini = (systemPrompt, userPrompt) => callWithModelFallback({
+// Each provider rotates through its key pool (15-min cooldown on 402/429/403/quota).
+const callGemini = (systemPrompt, userPrompt) => withKeyRotation('gemini', geminiKeys, (apiKey) => callWithModelFallback({
     providerKey: 'gemini',
     preferredModels: ['gemini-2.5-flash'],
     lastResortModels: ['gemini-2.0-flash'],
-    resolveModels: resolveGeminiModels,
-    request: (model) => requestGemini(model, systemPrompt, userPrompt)
-});
+    resolveModels: () => resolveGeminiModels(apiKey),
+    request: (model) => requestGemini(model, systemPrompt, userPrompt, apiKey)
+}));
 
-const callGroq = (systemPrompt, userPrompt) => callWithModelFallback({
+const callGroq = (systemPrompt, userPrompt) => withKeyRotation('groq', groqKeys, (apiKey) => callWithModelFallback({
     providerKey: 'groq',
     preferredModels: ['llama-3.3-70b-versatile'],
     lastResortModels: ['llama-3.1-8b-instant'],
-    resolveModels: resolveGroqModels,
-    request: (model) => requestGroq(model, systemPrompt, userPrompt)
-});
+    resolveModels: () => resolveGroqModels(apiKey),
+    request: (model) => requestGroq(model, systemPrompt, userPrompt, apiKey)
+}));
 
-const callOpenAI = async (systemPrompt, userPrompt) => {
+const callOpenAI = async (systemPrompt, userPrompt) => withKeyRotation('openai', openaiKeys, async (apiKey) => {
     try {
         const res = await axios.post('https://api.openai.com/v1/chat/completions', {
             model: 'gpt-4o-mini',
@@ -240,14 +248,14 @@ const callOpenAI = async (systemPrompt, userPrompt) => {
                 { role: 'user', content: userPrompt }
             ]
         }, {
-            headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
             timeout: 60000
         });
         return JSON.parse(res.data?.choices?.[0]?.message?.content || '{}');
     } catch (e) {
         throw enrichProviderError('openai', e);
     }
-};
+});
 
 const CALLERS = { gemini: callGemini, groq: callGroq, openai: callOpenAI };
 

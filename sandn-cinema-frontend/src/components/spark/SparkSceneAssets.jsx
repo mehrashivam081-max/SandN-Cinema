@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import SparkVoicePicker from './SparkVoicePicker';
+import SparkBrandAssetsModal from './SparkBrandAssetsModal';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -11,8 +12,6 @@ import { sparkToast } from './SparkToast';
 const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
-const statusColor = { pending: '#f1c40f', processing: '#3498db', generating: '#3498db', done: '#7ee2a8', ready: '#7ee2a8', failed: '#ff6b6b' };
-
 const blankScene = (n) => ({
     sceneNumber: n, durationSec: 6, visualType: 'CINEMATIC_BROLL',
     onScreenText: '', voiceover: '', visualPrompt: '', status: 'pending',
@@ -24,6 +23,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [message, setMessage] = useState('');
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
     const [uploadIdx, setUploadIdx] = useState(null);
+    const [brandModal, setBrandModal] = useState(null);   // sceneIndex number | 'library' | null
+    const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
     const [editingIdx, setEditingIdx] = useState(null);
     const [draft, setDraft] = useState(null);
     const [previewIdx, setPreviewIdx] = useState(null); // null = player closed
@@ -177,6 +178,21 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const inputStyle = { width: '100%', padding: '7px 9px', borderRadius: '7px', border: `1px solid ${BORDER}`, background: '#0B0B0E', color: '#eee', fontSize: '12px', boxSizing: 'border-box' };
     const miniBtn = { padding: '6px 9px', border: `1px solid ${BORDER}`, borderRadius: '7px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' };
 
+    // Honest asset badge: READY / AUDIO ONLY / IMAGE ONLY / FAILED / PENDING
+    const badgeFor = (s) => {
+        const hasImg = !!s.imageUrl, hasAud = !!s.audioUrl;
+        if (hasImg && hasAud) return { t: 'READY', c: '#7ee2a8' };
+        if (hasAud) return { t: 'AUDIO ONLY', c: '#f1c40f' };
+        if (hasImg) return { t: 'IMAGE ONLY', c: '#f1c40f' };
+        if (s.status === 'failed' || s.errorMessage) return { t: 'FAILED', c: '#ff6b6b' };
+        return { t: 'PENDING', c: '#888' };
+    };
+    const errorSummary = (s) => {
+        if (!s.errorMessage) return '';
+        const missing = [!s.imageUrl && 'image', !s.audioUrl && 'audio'].filter(Boolean).join(' & ');
+        return `${missing ? missing[0].toUpperCase() + missing.slice(1) : 'Asset'} unavailable — Re-render, pick Brand Asset, or Upload`;
+    };
+
     return (
         <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -188,6 +204,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     <button onClick={openPreview} disabled={!playableIdx.length} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: playableIdx.length ? 'pointer' : 'not-allowed', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: playableIdx.length ? 1 : 0.5 }}>
                         ▶ Preview Storyboard
                     </button>
+                    <button onClick={() => setBrandModal('library')} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'rgba(255,255,255,0.04)', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>🗂️ Brand Library</button>
                     <button onClick={addScene} disabled={anyBusy} style={{ ...miniBtn, fontSize: '12px' }} title="Add a new scene to the queue">＋ Add Scene</button>
                     <button onClick={renderAll} disabled={anyBusy} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: anyBusy ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: anyBusy ? 0.6 : 1 }}>
                         {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
@@ -206,7 +223,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     <div key={i} style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>#{s.sceneNumber || i + 1}</span>
-                            <span style={{ fontSize: '10px', fontWeight: 'bold', color: statusColor[s.status] || '#888' }}>{String(s.status || 'pending').toUpperCase()}</span>
+                            <span style={{ fontSize: '10px', fontWeight: 'bold', color: badgeFor(s).c }}>{badgeFor(s).t}</span>
                         </div>
 
                         {editingIdx === i && draft ? (
@@ -233,7 +250,19 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                 )}
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {s.audioUrl && <audio controls src={s.audioUrl} style={{ width: '100%', height: '32px' }} />}
-                                {s.errorMessage && <div style={{ color: '#ffb4b4', fontSize: '10px', lineHeight: 1.4 }}>{s.errorMessage}</div>}
+                                {s.errorMessage && (
+                                    <div>
+                                        <div style={{ color: '#ffb4b4', fontSize: '10px', lineHeight: 1.4 }}>{errorSummary(s)}</div>
+                                        <button onClick={() => setErrOpen(prev => ({ ...prev, [i]: !prev[i] }))} style={{ ...miniBtn, marginTop: '4px', padding: '2px 8px', fontSize: '10px' }}>
+                                            {errOpen[i] ? 'Details ▴' : 'Details ▾'}
+                                        </button>
+                                        {errOpen[i] && (
+                                            <div style={{ marginTop: '4px', maxHeight: '90px', overflowY: 'auto', background: '#0B0B0E', border: '1px solid rgba(255,107,107,0.25)', borderRadius: '6px', padding: '6px 8px', color: '#ff9d9d', fontSize: '9.5px', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                                                {s.errorMessage}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                                 {s.providerUsed && <div style={{ color: '#777', fontSize: '10px' }}>via {s.providerUsed}</div>}
 
                                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -242,6 +271,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     </button>
                                     <button onClick={() => { setUploadIdx(i); imageInputRef.current?.click(); }} disabled={!!busy[`up-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Upload your own image for this scene">
                                         {busy[`up-${i}`] === 'upload' ? '⏳' : '🖼️'}
+                                    </button>
+                                    <button onClick={() => setBrandModal(i)} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Pick from Snevio Brand Library">
+                                        🗂️
                                     </button>
                                     {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>⬇️</a>}
                                     {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>🔊</a>}
@@ -288,6 +320,18 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                         <div style={{ color: '#888', fontSize: '11px' }}>Scene {previewIdx + 1} / {scenes.length} — review pacing, voice & visuals before MP4 export</div>
                     </div>
                 </div>
+            )}
+
+            {/* ===== Brand Asset Library modal ===== */}
+            {brandModal !== null && (
+                <SparkBrandAssetsModal
+                    project={project}
+                    sceneIndex={brandModal === 'library' ? null : brandModal}
+                    sparkBase={sparkBase}
+                    getToken={getToken}
+                    onClose={() => setBrandModal(null)}
+                    onApplied={onChanged}
+                />
             )}
         </div>
     );

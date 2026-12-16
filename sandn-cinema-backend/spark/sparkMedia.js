@@ -10,6 +10,7 @@ try {
     ffmpeg.setFfmpegPath(require('@ffmpeg-installer/ffmpeg').path);
 } catch (e) { /* ffmpeg path optional */ }
 
+const { keyPool, cfAccounts, isCooling, markCooldown, withKeyRotation, isCooldownWorthy, httpStatus, errorDetail } = require('./sparkFailover');
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 Media Engine
 // Isolated storage / transcription / TTS / image helpers.
@@ -96,8 +97,9 @@ const saveBuffer = async (buffer, { folder = 'media', ext = 'bin', contentType =
 // ---------- Groq Whisper transcription ----------
 
 const transcribeAudio = async (audioBuffer, mimeType = 'audio/webm', filename = 'audio.webm') => {
-    if (!process.env.GROQ_API_KEY) {
-        const err = new Error('Voice transcription needs GROQ_API_KEY on the server.');
+    const groqKeys = () => keyPool('GROQ_API_KEYS', 'GROQ_API_KEY');
+    if (!groqKeys().length) {
+        const err = new Error('Voice transcription needs GROQ_API_KEY (or GROQ_API_KEYS pool) on the server.');
         err.friendly = true;
         throw err;
     }
@@ -109,20 +111,25 @@ const transcribeAudio = async (audioBuffer, mimeType = 'audio/webm', filename = 
     form.append('response_format', 'verbose_json');
     form.append('timestamp_granularities[]', 'segment');
 
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-        body: form
+    return withKeyRotation('groq-whisper', groqKeys, async (apiKey) => {
+        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: form
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const err = new Error(`Groq Whisper failed (HTTP ${res.status}): ${data?.error?.message || data?.message || 'unknown error'}`);
+            err.status = res.status;
+            err.response = { status: res.status, data };
+            throw err;
+        }
+        const segments = (Array.isArray(data.segments) ? data.segments : [])
+            .map(s => ({ start: Number(s.start) || 0, end: Number(s.end) || 0, text: String(s.text || '').trim() }))
+            .filter(s => s.text);
+        const transcript = String(data.text || segments.map(s => s.text).join(' ')).trim();
+        return { transcript, segments };
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(`Groq Whisper failed (HTTP ${res.status}): ${data?.error?.message || data?.message || 'unknown error'}`);
-    }
-    const segments = (Array.isArray(data.segments) ? data.segments : [])
-        .map(s => ({ start: Number(s.start) || 0, end: Number(s.end) || 0, text: String(s.text || '').trim() }))
-        .filter(s => s.text);
-    const transcript = String(data.text || segments.map(s => s.text).join(' ')).trim();
-    return { transcript, segments };
 };
 
 const extractAudioFromVideo = (videoBuffer, mimeType = '', filename = 'video.mp4') => new Promise((resolve, reject) => {
@@ -231,17 +238,20 @@ const chunkText = (text, size = 160) => {
 const openAiTts = async (text, language, gender = '') => {
     // Map neural gender -> closest OpenAI voice so Pro mode still sounds right.
     const voice = gender === 'female' ? 'nova' : gender === 'male' ? 'onyx' : 'alloy';
-    const res = await axios.post('https://api.openai.com/v1/audio/speech', {
-        model: 'tts-1',
-        voice,
-        input: String(text || '').slice(0, 4000),
-        response_format: 'mp3'
-    }, {
-        headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-        responseType: 'arraybuffer',
-        timeout: 90000
+    const openaiKeys = () => keyPool('OPENAI_API_KEYS', 'OPENAI_API_KEY');
+    return withKeyRotation('openai-tts', openaiKeys, async (apiKey) => {
+        const res = await axios.post('https://api.openai.com/v1/audio/speech', {
+            model: 'tts-1',
+            voice,
+            input: String(text || '').slice(0, 4000),
+            response_format: 'mp3'
+        }, {
+            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+            responseType: 'arraybuffer',
+            timeout: 90000
+        });
+        return Buffer.from(res.data);
     });
-    return Buffer.from(res.data);
 };
 
 const ttsLanguageCode = (language = 'hinglish') => {
@@ -314,7 +324,7 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
     if (!clean) throw new Error('Voiceover text is empty.');
     const resolvedVoice = resolveVoice(voice, language);
 
-    if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
+    if (tier === 'PRO_PAID' && keyPool('OPENAI_API_KEYS', 'OPENAI_API_KEY').length) {
         try {
             const gender = VOICE_MAP[resolvedVoice]?.gender || '';
             return { buffer: await openAiTts(clean, language, gender), provider: 'openai-tts', voice: `openai-${gender === 'female' ? 'nova' : gender === 'male' ? 'onyx' : 'alloy'}` };
@@ -330,49 +340,50 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
 // ---------- Scene visual generation ----------
 
 // Enforced on EVERY image provider so free models never drift into glamour/collage outputs.
-const IMAGE_STYLE_SUFFIX = 'family-safe, modest clothing, photorealistic editorial photography, single full-bleed 9:16 vertical frame, no split screen, no collage, no watermark';
+const IMAGE_STYLE_SUFFIX = 'single full-bleed 9:16 vertical cinematic photo, modest clothing, photorealistic, no collage, no split screen, no text, no watermark';
 
+// Short & sharp prompt (~40-65 words): scene visualPrompt leads, style guard is concise.
+// We deliberately do NOT dump the whole Project Bible into image models.
 const buildVisualPrompt = (project, scene = {}) => {
     const b = project.projectBible || {};
-    const parts = [
-        b.visualStyle || 'Luxury Black & Gold cinematic photography',
-        b.characterName ? `Consistent character: ${b.characterName}` : '',
-        b.characterFaceUrl ? `Character face reference: ${b.characterFaceUrl}` : '',
-        b.continuitySummary ? `Continuity memory: ${b.continuitySummary}` : '',
-        b.familySafeRomanticMode === false ? '' : 'Family-safe PG romantic emotion, tasteful cinematic moment, no explicit content',
-        `Scene ${scene.sceneNumber || ''}: ${scene.visualPrompt || scene.onScreenText || scene.voiceover || 'cinematic b-roll'}`,
-        'Vertical 9:16 reel composition, premium event photography, no watermark, no embedded text'
-    ];
-    const base = parts.filter(Boolean).join('. ').replace(/\s+/g, ' ').trim().slice(0, 1400);
-    return `${base}, ${IMAGE_STYLE_SUFFIX}`;
+    const subject = String(scene.visualPrompt || scene.onScreenText || scene.voiceover || 'cinematic b-roll').replace(/\s+/g, ' ').trim();
+    const style = String(b.visualStyle || 'premium editorial photography').replace(/\s+/g, ' ').trim();
+    const character = b.characterName ? `featuring ${String(b.characterName).replace(/\s+/g, ' ').trim()}` : '';
+    const setting = b.familySafeRomanticMode === false ? 'Indian premium setting' : 'warm Indian family-safe setting';
+    const core = `${subject}. ${style}, ${character}, ${setting}, cinematic lighting, shallow depth of field, 9:16 vertical reel frame`.replace(/\s+/g, ' ').trim();
+    return `${core.slice(0, 460)}, ${IMAGE_STYLE_SUFFIX}`;
 };
 
 const openAiImage = async (prompt) => {
-    const res = await axios.post('https://api.openai.com/v1/images/generations', {
-        model: 'gpt-image-1',
-        prompt,
-        size: '1024x1536',
-        quality: 'medium'
-    }, {
-        headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 120000
+    const openaiKeys = () => keyPool('OPENAI_API_KEYS', 'OPENAI_API_KEY');
+    return withKeyRotation('openai-image', openaiKeys, async (apiKey) => {
+        const res = await axios.post('https://api.openai.com/v1/images/generations', {
+            model: 'gpt-image-1',
+            prompt,
+            size: '1024x1536',
+            quality: 'medium'
+        }, {
+            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+            timeout: 120000
+        });
+        const b64 = res.data?.data?.[0]?.b64_json;
+        if (!b64) throw new Error('OpenAI image returned no b64_json');
+        return Buffer.from(b64, 'base64');
     });
-    const b64 = res.data?.data?.[0]?.b64_json;
-    if (!b64) throw new Error('OpenAI image returned no b64_json');
-    return Buffer.from(b64, 'base64');
 };
 
 // Discover image-capable Gemini models once (cached) so we never hard-fail on a renamed model.
 let geminiImageModelsCache = null;
+const geminiKeys = () => keyPool('GEMINI_API_KEYS', 'GEMINI_API_KEY');
 const geminiImageCandidates = async () => {
     if (geminiImageModelsCache) return geminiImageModelsCache;
     const fallback = ['gemini-2.5-flash-image', 'gemini-2.0-flash-image', 'gemini-2.0-flash-preview-image-generation'];
-    if (!process.env.GEMINI_API_KEY) {
+    if (!geminiKeys().length) {
         geminiImageModelsCache = [];
         return [];
     }
     try {
-        const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}&pageSize=200`, { timeout: 30000 });
+        const res = await axios.get(`https://generativelanguage.googleapis.com/v1beta/models?key=${geminiKeys()[0]}&pageSize=200`, { timeout: 30000 });
         const names = (res.data?.models || [])
             .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
             .map(m => String(m.name || '').replace(/^models\//, ''))
@@ -387,31 +398,38 @@ const geminiImageCandidates = async () => {
     return geminiImageModelsCache;
 };
 
+// Try every Gemini key in the pool (cooldown-aware) x every image model candidate.
 const geminiImage = async (prompt) => {
     const candidates = await geminiImageCandidates();
-    if (!candidates.length) throw new Error('GEMINI_API_KEY not configured');
+    if (!candidates.length || !geminiKeys().length) throw new Error('GEMINI_API_KEY(S) not configured');
+    const keys = geminiKeys().filter(k => !isCooling('gemini', k));
+    const tryKeys = keys.length ? keys : geminiKeys().slice(0, 1); // all cooling -> one fresh probe
     let lastErr = null;
-    for (const model of candidates) {
-        try {
-            const res = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { responseModalities: ['IMAGE'], temperature: 0.7 }
-            }, { timeout: 90000 });
-            const parts = res.data?.candidates?.[0]?.content?.parts || [];
-            const inline = parts.find(p => p.inlineData || p.inline_data);
-            const data = inline?.inlineData || inline?.inline_data;
-            if (!data?.data) throw new Error('Gemini image returned no inlineData');
-            return Buffer.from(data.data, 'base64');
-        } catch (e) {
-            lastErr = e;
-            console.warn(`⚠️ Spark Gemini image model "${model}" failed:`, e.response?.data?.error?.message || e.message);
+    for (const apiKey of tryKeys) {
+        for (const model of candidates) {
+            try {
+                const res = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: { responseModalities: ['IMAGE'], temperature: 0.7 }
+                }, { timeout: 90000 });
+                const parts = res.data?.candidates?.[0]?.content?.parts || [];
+                const inline = parts.find(p => p.inlineData || p.inline_data);
+                const data = inline?.inlineData || inline?.inline_data;
+                if (!data?.data) throw new Error('Gemini image returned no inlineData');
+                return Buffer.from(data.data, 'base64');
+            } catch (e) {
+                lastErr = e;
+                const detail = errorDetail(e);
+                if (isCooldownWorthy(httpStatus(e), detail)) markCooldown('gemini', apiKey, detail);
+                console.warn(`⚠️ Spark Gemini image "${model}" (key …${String(apiKey).slice(-4)}) failed:`, detail);
+            }
         }
     }
     throw lastErr || new Error('Gemini image generation failed');
 };
 
-const imagenImage = async (prompt) => {
-    const res = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${process.env.GEMINI_API_KEY}`, {
+const imagenImage = async (prompt, apiKey) => {
+    const res = await axios.post(`https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`, {
         instances: [{ prompt }],
         parameters: { sampleCount: 1, aspectRatio: '9:16', personGeneration: 'ALLOW_ADULT' }
     }, { timeout: 90000 });
@@ -421,41 +439,125 @@ const imagenImage = async (prompt) => {
     return Buffer.from(b64, 'base64');
 };
 
-// Hugging Face Inference — FLUX.1-schnell primary, SDXL fallback. Eco image provider when HF_TOKEN is set.
-const HF_IMAGE_MODELS = ['black-forest-labs/FLUX.1-schnell', 'stabilityai/stable-diffusion-xl-base-1.0'];
+// Hugging Face Inference — FLUX.1-schnell only (SDXL deprecated/removed).
+// Rotates through HF_TOKEN(S) pool with 15-min cooldown on 402/429/403/quota.
+const HF_IMAGE_MODEL = 'black-forest-labs/FLUX.1-schnell';
 const hfImage = async (prompt) => {
-    if (!process.env.HF_TOKEN) {
-        const err = new Error('HF_TOKEN not set');
+    const hfKeys = () => keyPool('HF_TOKENS', 'HF_TOKEN');
+    if (!hfKeys().length) {
+        const err = new Error('HF_TOKEN(S) not set');
         err.code = 'HF_NO_TOKEN';
         throw err;
     }
     const inputs = String(prompt || '').slice(0, 1900);
+    return withKeyRotation('hf', hfKeys, async (apiKey) => {
+        const res = await axios.post(`https://router.huggingface.co/hf-inference/models/${HF_IMAGE_MODEL}`,
+            { inputs, parameters: { width: 768, height: 1344 } },
+            {
+                headers: { Authorization: `Bearer ${apiKey}` },
+                responseType: 'arraybuffer',
+                timeout: 120000,
+                validateStatus: s => s < 500
+            });
+        const contentType = String(res.headers['content-type'] || '');
+        if (!contentType.startsWith('image/')) {
+            let detail = `HTTP ${res.status}`;
+            try { detail = JSON.parse(Buffer.from(res.data).toString('utf8'))?.error || detail; } catch (e) { /* non-JSON error body */ }
+            const err = new Error(`HF ${HF_IMAGE_MODEL}: ${detail}`);
+            err.status = res.status;
+            err.response = { status: res.status, data: res.data };
+            throw err;
+        }
+        const buf = Buffer.from(res.data);
+        if (buf.length < 5000) throw new Error(`HF ${HF_IMAGE_MODEL}: image failed validation (${buf.length} bytes)`);
+        return { buffer: buf, contentType: contentType.split(';')[0] };
+    });
+};
+
+// Cloudflare Workers AI — @cf/black-forest-labs/flux-1-schnell.
+// Handles both base64-JSON ({ result: { image } }) and raw binary image responses.
+// Rotates CF_ACCOUNTS="id:token,..." pairs with per-account cooldown.
+const cfImage = async (prompt) => {
+    const accounts = cfAccounts().filter(a => !isCooling('cf', a.accountId));
+    const tryAccounts = accounts.length ? accounts : cfAccounts().slice(0, 1); // all cooling -> one fresh probe
+    if (!tryAccounts.length) {
+        const err = new Error('CF_ACCOUNT_ID/CF_API_TOKEN or CF_ACCOUNTS not set');
+        err.code = 'CF_NO_ACCOUNT';
+        throw err;
+    }
     let lastErr = null;
-    for (const model of HF_IMAGE_MODELS) {
+    for (const { accountId, apiToken } of tryAccounts) {
         try {
-            const res = await axios.post(`https://router.huggingface.co/hf-inference/models/${model}`,
-                { inputs, parameters: { width: 768, height: 1344 } },
+            const res = await axios.post(
+                `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+                { prompt: String(prompt || '').slice(0, 1900), steps: 4, width: 768, height: 1344 },
                 {
-                    headers: { Authorization: `Bearer ${process.env.HF_TOKEN}` },
+                    headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
                     responseType: 'arraybuffer',
                     timeout: 120000,
                     validateStatus: s => s < 500
                 });
             const contentType = String(res.headers['content-type'] || '');
-            if (!contentType.startsWith('image/')) {
-                let detail = `HTTP ${res.status}`;
-                try { detail = JSON.parse(Buffer.from(res.data).toString('utf8'))?.error || detail; } catch (e) { /* non-JSON error body */ }
-                throw new Error(`HF ${model}: ${detail}`);
+            let buffer = null;
+            let outType = 'image/png';
+            if (contentType.includes('application/json')) {
+                const json = JSON.parse(Buffer.from(res.data).toString('utf8'));
+                const b64 = json?.result?.image || json?.result || (typeof json?.result === 'string' ? json.result : null);
+                if (!b64) throw new Error(`CF flux returned no image: ${JSON.stringify(json).slice(0, 200)}`);
+                buffer = Buffer.from(b64, 'base64');
+            } else if (contentType.startsWith('image/')) {
+                buffer = Buffer.from(res.data);
+                outType = contentType.split(';')[0];
+            } else {
+                throw new Error(`CF flux returned unexpected content-type: ${contentType || 'unknown'} (HTTP ${res.status})`);
             }
-            const buf = Buffer.from(res.data);
-            if (buf.length < 5000) throw new Error(`HF ${model}: image failed validation (${buf.length} bytes)`);
-            return { buffer: buf, contentType: contentType.split(';')[0], model };
+            if (buffer.length < 5000) throw new Error(`CF flux image failed validation (${buffer.length} bytes)`);
+            return { buffer, contentType: outType };
         } catch (e) {
             lastErr = e;
-            console.warn(`⚠️ Spark HF image model "${model}" failed:`, e.message);
+            const detail = errorDetail(e);
+            if (isCooldownWorthy(httpStatus(e), detail)) markCooldown('cf', accountId, detail);
+            console.warn(`⚠️ Spark CF image (account …${String(accountId).slice(-4)}) failed:`, detail);
         }
     }
-    throw lastErr || new Error('Hugging Face image generation failed');
+    throw lastErr || new Error('Cloudflare Workers AI image generation failed');
+};
+
+// ---------- Pexels free HD vertical stock fallback ----------
+const PEXELS_STOPWORDS = new Set(('a an the and or of in on at to for with by from as is are was were be been it its this that these those shot photo image picture cinematic scene reel video premium luxury black gold family safe romantic moment'.split(' ')));
+const pexelsKeywords = (prompt) => {
+    const words = String(prompt || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+        .filter(w => w.length > 2 && !PEXELS_STOPWORDS.has(w));
+    return words.slice(0, 5).join(' ') || 'cinematic photography';
+};
+
+const pexelsImage = async (prompt, sceneIndex = 0) => {
+    const pexelsKeys = () => keyPool('PEXELS_API_KEYS', 'PEXELS_API_KEY');
+    const query = pexelsKeywords(prompt);
+    return withKeyRotation('pexels', pexelsKeys, async (apiKey) => {
+        const search = await axios.get('https://api.pexels.com/v1/search', {
+            params: { query, orientation: 'portrait', per_page: 8, size: 'large' },
+            headers: { Authorization: apiKey },
+            timeout: 30000
+        });
+        const photos = Array.isArray(search.data?.photos) ? search.data.photos : [];
+        if (!photos.length) throw new Error(`Pexels: no photos for "${query}"`);
+        // Deterministic offset per scene so scenes don't all pick the same stock photo.
+        const photo = photos[(Number(sceneIndex) * 3 + 1) % photos.length];
+        const src = photo?.src || {};
+        const imageUrl = src.large2x || src.portrait || src.large || src.original || '';
+        if (!imageUrl) throw new Error('Pexels: photo has no usable image URL');
+        const img = await axios.get(imageUrl, {
+            responseType: 'arraybuffer',
+            timeout: 60000,
+            maxContentLength: 40 * 1024 * 1024,
+            validateStatus: s => s < 400
+        });
+        const buf = Buffer.from(img.data || []);
+        if (buf.length < 12000) throw new Error(`Pexels image failed validation (${buf.length} bytes)`);
+        const contentType = String(img.headers['content-type'] || 'image/jpeg').split(';')[0];
+        return { buffer: buf, contentType };
+    });
 };
 
 const pollinationsUrl = (prompt, seed = 1) => {
@@ -507,7 +609,11 @@ const fetchPollinationsImage = async (prompt, seed) => {
 
 /**
  * Generate a 9:16 scene visual and ALWAYS persist it (S3 spark/scenes or local).
- * Pro: OpenAI gpt-image-1 -> Eco fallback. Eco: Gemini image -> Imagen -> Pollinations (downloaded bytes).
+ *
+ * STRICT tier separation:
+ *  - ECO_FREE: NEVER touches paid keys. Chain: Cloudflare -> HuggingFace -> Gemini -> Imagen -> Pexels -> Pollinations(keyed only).
+ *  - PRO_PAID: OpenAI gpt-image-1 first; falls back to the full Eco chain if paid keys are missing/exhausted.
+ *
  * opts: { seed } — deterministic per-scene seed for rate-limit-safe batches.
  */
 const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
@@ -522,52 +628,78 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
     // Collect EVERY provider's exact failure so the scene error is fully diagnosable.
     const providerErrors = [];
     const note = (name, e) => {
-        const detail = e?.response?.data?.error?.message || e?.response?.data?.error || e?.message || String(e);
+        const detail = e?.message || String(e);
         providerErrors.push(`${name}: ${detail}`);
         console.warn(`⚠️ Spark image ${name} failed:`, detail);
     };
+    const hasKeys = (names) => names.some(n => keyPool(n).length);
 
-    if (!process.env.HF_TOKEN) providerErrors.push('HF: HF_TOKEN not set');
-    if (!process.env.GEMINI_API_KEY) providerErrors.push('Gemini: GEMINI_API_KEY not set');
+    if (!cfAccounts().length) providerErrors.push('CF: CF_ACCOUNT_ID/CF_API_TOKEN or CF_ACCOUNTS not set');
+    if (!hasKeys(['HF_TOKENS', 'HF_TOKEN'])) providerErrors.push('HF: HF_TOKEN(S) not set');
+    if (!hasKeys(['GEMINI_API_KEYS', 'GEMINI_API_KEY'])) providerErrors.push('Gemini: GEMINI_API_KEY(S) not set');
+    if (!hasKeys(['PEXELS_API_KEYS', 'PEXELS_API_KEY'])) providerErrors.push('Pexels: PEXELS_API_KEY not set');
+    if (!process.env.POLLINATIONS_API_KEY) providerErrors.push('Pollinations: POLLINATIONS_API_KEY not set (skipped — free endpoint is rate-limited)');
 
-    if (tier === 'PRO_PAID' && process.env.OPENAI_API_KEY) {
-        try {
-            const buffer = await openAiImage(prompt);
-            return await saveImage(buffer, 'image/png', 'openai-image');
-        } catch (e) { note('OpenAI', e); }
-    } else if (tier === 'PRO_PAID') {
-        providerErrors.push('OpenAI: OPENAI_API_KEY not set (Pro fell back to Eco)');
+    // ---- PRO ONLY: paid provider first. ECO tier can NEVER reach this block. ----
+    if (tier === 'PRO_PAID') {
+        if (hasKeys(['OPENAI_API_KEYS', 'OPENAI_API_KEY'])) {
+            try {
+                const buffer = await openAiImage(prompt);
+                return await saveImage(buffer, 'image/png', 'openai-image');
+            } catch (e) { note('OpenAI', e); }
+        } else {
+            providerErrors.push('OpenAI: OPENAI_API_KEY(S) not set (Pro fell back to Eco)');
+        }
     }
 
-    // Eco chain: Hugging Face (FLUX -> SDXL) -> Gemini -> Imagen -> Pollinations (last resort)
-    if (process.env.HF_TOKEN) {
+    // ---- ECO chain (also the Pro fallback): CF -> HF -> Gemini -> Imagen -> Pexels -> Pollinations(keyed) ----
+    if (cfAccounts().length) {
+        try {
+            const img = await cfImage(prompt);
+            return await saveImage(img.buffer, img.contentType || 'image/png', 'cloudflare-flux');
+        } catch (e) { note('CF', e); }
+    }
+
+    if (hasKeys(['HF_TOKENS', 'HF_TOKEN'])) {
         try {
             const img = await hfImage(prompt);
-            return await saveImage(img.buffer, img.contentType || 'image/jpeg', `huggingface-${img.model ? img.model.split('/').pop() : 'flux'}`);
+            return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'huggingface-flux');
         } catch (e) { note('HF', e); }
     }
 
-    if (process.env.GEMINI_API_KEY) {
+    if (hasKeys(['GEMINI_API_KEYS', 'GEMINI_API_KEY'])) {
         try {
             const buffer = await geminiImage(prompt);
             return await saveImage(buffer, 'image/png', 'gemini-image');
         } catch (e) {
             note('Gemini', e);
-            try {
-                const buffer = await imagenImage(prompt);
-                return await saveImage(buffer, 'image/png', 'imagen');
-            } catch (e2) { note('Imagen', e2); }
+            const usableGeminiKeys = geminiKeys().filter(k => !isCooling('gemini', k));
+            const imagenKey = (usableGeminiKeys[0] || geminiKeys()[0] || '');
+            if (imagenKey) {
+                try {
+                    const buffer = await imagenImage(prompt, imagenKey);
+                    return await saveImage(buffer, 'image/png', 'imagen');
+                } catch (e2) { note('Imagen', e2); }
+            }
         }
     }
 
-    // Absolute last resort — strict single-frame prompt, downloaded & validated before saving.
-    try {
-        const img = await fetchPollinationsImage(prompt, seed);
-        return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
-    } catch (e) {
-        note('Pollinations', e);
-        throw new Error(`All image providers failed: ${providerErrors.join(' | ') || e.message}`);
+    if (hasKeys(['PEXELS_API_KEYS', 'PEXELS_API_KEY'])) {
+        try {
+            const img = await pexelsImage(prompt, Number(scene.sceneNumber) || scene._idx || 0);
+            return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pexels-stock');
+        } catch (e) { note('Pexels', e); }
     }
+
+    // Pollinations — ONLY when explicitly keyed; never hammer the free endpoint from datacenter IPs.
+    if (process.env.POLLINATIONS_API_KEY) {
+        try {
+            const img = await fetchPollinationsImage(prompt, seed);
+            return await saveImage(img.buffer, img.contentType || 'image/jpeg', 'pollinations');
+        } catch (e) { note('Pollinations', e); }
+    }
+
+    throw new Error(`All image providers failed: ${providerErrors.filter(Boolean).join(' | ') || 'no providers configured'}`);
 };
 
 /**
