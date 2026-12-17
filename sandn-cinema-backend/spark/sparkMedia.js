@@ -474,9 +474,15 @@ const hfImage = async (prompt) => {
     });
 };
 
-// Cloudflare Workers AI — @cf/black-forest-labs/flux-1-schnell.
-// Handles both base64-JSON ({ result: { image } }) and raw binary image responses.
+// Cloudflare Workers AI — free tier. flux-1-schnell does NOT accept width/height
+// (400 schema error), so it gets { prompt, steps } only; SDXL variants get dimensions.
 // Rotates CF_ACCOUNTS="id:token,..." pairs with per-account cooldown.
+const CF_IMAGE_MODELS = [
+    { model: '@cf/black-forest-labs/flux-1-schnell', body: (p) => ({ prompt: p, steps: 4 }) },
+    { model: '@cf/bytedance/stable-diffusion-xl-lightning', body: (p) => ({ prompt: p, num_steps: 6, width: 768, height: 1024 }) },
+    { model: '@cf/stabilityai/stable-diffusion-xl-base-1.0', body: (p) => ({ prompt: p, num_steps: 20, width: 768, height: 1024 }) }
+];
+
 const cfImage = async (prompt) => {
     const accounts = cfAccounts().filter(a => !isCooling('cf', a.accountId));
     const tryAccounts = accounts.length ? accounts : cfAccounts().slice(0, 1); // all cooling -> one fresh probe
@@ -485,39 +491,52 @@ const cfImage = async (prompt) => {
         err.code = 'CF_NO_ACCOUNT';
         throw err;
     }
+    const cleanPrompt = String(prompt || '').slice(0, 1900);
     let lastErr = null;
     for (const { accountId, apiToken } of tryAccounts) {
-        try {
-            const res = await axios.post(
-                `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-                { prompt: String(prompt || '').slice(0, 1900), steps: 4, width: 768, height: 1344 },
-                {
-                    headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
-                    responseType: 'arraybuffer',
-                    timeout: 120000,
-                    validateStatus: s => s < 500
-                });
-            const contentType = String(res.headers['content-type'] || '');
-            let buffer = null;
-            let outType = 'image/png';
-            if (contentType.includes('application/json')) {
-                const json = JSON.parse(Buffer.from(res.data).toString('utf8'));
-                const b64 = json?.result?.image || json?.result || (typeof json?.result === 'string' ? json.result : null);
-                if (!b64) throw new Error(`CF flux returned no image: ${JSON.stringify(json).slice(0, 200)}`);
-                buffer = Buffer.from(b64, 'base64');
-            } else if (contentType.startsWith('image/')) {
-                buffer = Buffer.from(res.data);
-                outType = contentType.split(';')[0];
-            } else {
-                throw new Error(`CF flux returned unexpected content-type: ${contentType || 'unknown'} (HTTP ${res.status})`);
+        for (const { model, body } of CF_IMAGE_MODELS) {
+            try {
+                const res = await axios.post(
+                    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
+                    body(cleanPrompt),
+                    {
+                        headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+                        responseType: 'arraybuffer',
+                        timeout: 120000,
+                        validateStatus: s => s < 500
+                    });
+                const contentType = String(res.headers['content-type'] || '');
+                let buffer = null;
+                let outType = 'image/png';
+                if (contentType.includes('application/json')) {
+                    const json = JSON.parse(Buffer.from(res.data).toString('utf8'));
+                    if (json?.success === false || (Array.isArray(json?.errors) && json.errors.length)) {
+                        const msg = json?.errors?.[0]?.message || json?.messages?.[0]?.message || 'unknown CF error';
+                        throw new Error(`CF ${model}: HTTP ${res.status} — ${msg}`);
+                    }
+                    const b64 = json?.result?.image || (typeof json?.result === 'string' ? json.result : null);
+                    if (!b64) throw new Error(`CF ${model}: no image in result (${JSON.stringify(json).slice(0, 160)})`);
+                    buffer = Buffer.from(b64, 'base64');
+                } else if (contentType.startsWith('image/')) {
+                    buffer = Buffer.from(res.data);
+                    outType = contentType.split(';')[0];
+                } else {
+                    throw new Error(`CF ${model}: unexpected content-type ${contentType || 'unknown'} (HTTP ${res.status})`);
+                }
+                if (buffer.length < 5000) throw new Error(`CF ${model}: image failed validation (${buffer.length} bytes)`);
+                return { buffer, contentType: outType };
+            } catch (e) {
+                lastErr = e;
+                const detail = errorDetail(e);
+                const status = httpStatus(e);
+                console.warn(`⚠️ Spark CF image ${model} (acct …${String(accountId).slice(-4)}, HTTP ${status || 'n/a'}) failed:`, detail);
+                // Cool down the ACCOUNT only on quota/billing-class failures; model-level
+                // 400/404 errors just move to the next CF model on the same account.
+                if (isCooldownWorthy(status, detail) && (status === 402 || status === 429 || /quota|billing|payment/i.test(detail))) {
+                    markCooldown('cf', accountId, detail);
+                    break; // account is done — try next account
+                }
             }
-            if (buffer.length < 5000) throw new Error(`CF flux image failed validation (${buffer.length} bytes)`);
-            return { buffer, contentType: outType };
-        } catch (e) {
-            lastErr = e;
-            const detail = errorDetail(e);
-            if (isCooldownWorthy(httpStatus(e), detail)) markCooldown('cf', accountId, detail);
-            console.warn(`⚠️ Spark CF image (account …${String(accountId).slice(-4)}) failed:`, detail);
         }
     }
     throw lastErr || new Error('Cloudflare Workers AI image generation failed');

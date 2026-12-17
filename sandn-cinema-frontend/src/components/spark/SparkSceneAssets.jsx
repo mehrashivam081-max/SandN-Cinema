@@ -24,6 +24,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [message, setMessage] = useState('');
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
     const [uploadIdx, setUploadIdx] = useState(null);
+    const [clipIdx, setClipIdx] = useState(null);
+    const [overwriteImages, setOverwriteImages] = useState(false);
     const [brandModal, setBrandModal] = useState(null);   // sceneIndex number | 'library' | null
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
     const [editingIdx, setEditingIdx] = useState(null);
@@ -31,6 +33,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [previewIdx, setPreviewIdx] = useState(null); // null = player closed
     const [playing, setPlaying] = useState(false);
     const imageInputRef = useRef(null);
+    const clipInputRef = useRef(null);
     const audioRef = useRef(null);
     const timerRef = useRef(null);
     const busyCount = useRef(0);
@@ -65,12 +68,34 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     const renderAll = () => withBusy('all', 'all', async () => {
         try {
-            const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, voiceOpts, { headers: auth() });
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, { ...voiceOpts, forceImages: overwriteImages }, { headers: auth() });
             flash(res.data.message || 'Render all finished');
             sparkToast('🎞️ Render all finished', 'success');
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Render all failed', true); }
     });
+
+    // Voice-only re-render: fresh TTS, keeps existing image/clip untouched.
+    const renderVoiceOnly = (idx) => withBusy(`vo-${idx}`, 'voice', async () => {
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/render`, { ...voiceOpts, forceImage: false, forceAudio: true }, { headers: auth() });
+            if (res.data.success) { flash(`✅ Scene ${idx + 1} voiceover refreshed`); sparkToast(`🔊 Scene ${idx + 1} voice refreshed`, 'success'); await onChanged?.(); }
+            else flash(res.data.message || 'Voice render failed', true);
+        } catch (e) { flash(e.response?.data?.message || 'Voice render failed', true); }
+    });
+
+    const uploadSceneClip = (idx, file) => {
+        if (!file) return;
+        withBusy(`clip-${idx}`, 'clip', async () => {
+            try {
+                const fd = new FormData();
+                fd.append('file', file);
+                const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/upload-clip`, fd, { headers: { ...auth(), 'Content-Type': 'multipart/form-data' } });
+                if (res.data.success) { flash(`✅ Scene ${idx + 1} video clip uploaded`); sparkToast('🎬 Scene clip uploaded', 'success'); await onChanged?.(); }
+                else flash(res.data.message || 'Clip upload failed', true);
+            } catch (e) { flash(e.response?.data?.message || 'Clip upload failed', true); }
+        });
+    };
 
     const uploadSceneImage = (idx, file) => {
         if (!file) return;
@@ -86,11 +111,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     };
 
     // ---------- queue editing (atomic PATCH, PUT fallback for CORS) ----------
-    const apiUpdate = async (body) => {
-        const url = `${sparkBase}/projects/${project._id}`;
-        try { return await axios.patch(url, body, { headers: auth() }); }
-        catch (e) { if (!e.response) return await axios.put(url, body, { headers: auth() }); throw e; }
-    };
+    const apiUpdate = async (body) => axios.put(`${sparkBase}/projects/${project._id}`, body, { headers: auth() });
 
     const saveQueue = async (queue) => {
         const renumbered = queue.map((s, i) => ({ ...s, sceneNumber: i + 1 }));
@@ -207,12 +228,16 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     </button>
                     <button onClick={() => setBrandModal('library')} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'rgba(255,255,255,0.04)', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>🗂️ Brand Library</button>
                     <button onClick={addScene} disabled={anyBusy} style={{ ...miniBtn, fontSize: '12px' }} title="Add a new scene to the queue">＋ Add Scene</button>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#bbb', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' }} title="Regenerate AI images for every scene (overwrites custom uploads too)">
+                        <input type="checkbox" checked={overwriteImages} onChange={e => setOverwriteImages(e.target.checked)} /> Overwrite images
+                    </label>
                     <button onClick={renderAll} disabled={anyBusy} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: anyBusy ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: anyBusy ? 0.6 : 1 }}>
                         {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
                     </button>
                 </div>
             </div>
             <input ref={imageInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { uploadSceneImage(uploadIdx, e.target.files?.[0]); setUploadIdx(null); e.target.value = ''; }} />
+            <input ref={clipInputRef} type="file" accept="video/*,.mp4,.mov,.webm,.m4v" style={{ display: 'none' }} onChange={e => { uploadSceneClip(clipIdx, e.target.files?.[0]); setClipIdx(null); e.target.value = ''; }} />
             <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
                 <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
                 <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
@@ -243,11 +268,15 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                         ) : (
                             <>
                                 {s.imageUrl ? (
-                                    <a href={s.imageUrl} target="_blank" rel="noreferrer">
-                                        <img src={s.imageUrl} alt={`scene ${i + 1}`} style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: '8px', background: '#111', display: 'block' }} />
-                                    </a>
+                                    <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto' }}>
+                                        <a href={s.imageUrl} target="_blank" rel="noreferrer" style={{ display: 'block' }}>
+                                            <img src={s.imageUrl} alt={`scene ${i + 1}`} style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: '8px', background: '#111', display: 'block' }} />
+                                        </a>
+                                    </div>
+                                ) : s.videoClipUrl ? (
+                                    <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', color: GOLD, fontSize: '11px', fontWeight: 'bold', border: `1px solid ${BORDER}` }}>🎬 Video Clip</div>
                                 ) : (
-                                    <div style={{ width: '100%', aspectRatio: '9/16', borderRadius: '8px', background: '#15151a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666', fontSize: '11px' }}>No keyframe yet</div>
+                                    <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#15151a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666', fontSize: '11px' }}>No visual yet</div>
                                 )}
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {s.audioUrl && <audio controls src={s.audioUrl} style={{ width: '100%', height: '32px' }} />}
@@ -275,6 +304,12 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     </button>
                                     <button onClick={() => setBrandModal(i)} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Pick from Snevio Brand Library">
                                         🗂️
+                                    </button>
+                                    <button onClick={() => { setClipIdx(i); clipInputRef.current?.click(); }} disabled={!!busy[`clip-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Upload a real video clip (.mp4/.mov/.webm) for this scene">
+                                        {busy[`clip-${i}`] === 'clip' ? '⏳' : '🎬'}
+                                    </button>
+                                    <button onClick={() => renderVoiceOnly(i)} disabled={!!busy[`vo-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Re-render voiceover only — keeps current image/clip">
+                                        {busy[`vo-${i}`] === 'voice' ? '⏳' : '🔊'}
                                     </button>
                                     {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>⬇️</a>}
                                     {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>🔊</a>}

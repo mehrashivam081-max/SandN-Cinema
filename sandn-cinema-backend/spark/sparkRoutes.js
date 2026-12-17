@@ -149,6 +149,7 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     status: SCENE_STATUSES.includes(s.status) ? s.status : 'pending',
     assetUrl: cleanStr(s.assetUrl, 1000),
     imageUrl: cleanStr(s.imageUrl, 1000),
+    videoClipUrl: cleanStr(s.videoClipUrl, 1000),
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -228,7 +229,7 @@ router.post('/projects/:id/duplicate', async (req, res) => {
         clone.lastProviders = {};
         clone.translation = {};
         clone.sceneQueue = sanitizeSceneQueue((src.sceneQueue || []).map(s => ({
-            ...s, status: 'pending', assetUrl: '', imageUrl: '', audioUrl: '', errorMessage: '', providerUsed: ''
+            ...s, status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '', audioUrl: '', errorMessage: '', providerUsed: ''
         })));
 
         const created = await SparkProject.create(clone);
@@ -276,6 +277,7 @@ router.put('/projects/:id/approve', async (req, res) => {
                 status: ['pending', 'processing', 'generating', 'done', 'ready', 'failed'].includes(s.status) ? s.status : 'pending',
                 assetUrl: cleanStr(s.assetUrl, 1000),
                 imageUrl: cleanStr(s.imageUrl, 1000),
+                videoClipUrl: cleanStr(s.videoClipUrl, 1000),
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -294,6 +296,7 @@ router.put('/projects/:id/approve', async (req, res) => {
                 status: 'pending',
                 assetUrl: '',
                 imageUrl: '',
+                videoClipUrl: '',
                 audioUrl: '',
                 errorMessage: '',
                 providerUsed: ''
@@ -436,7 +439,11 @@ router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
         const idx = Number(req.params.sceneIndex);
         const scene = project.sceneQueue?.[idx];
         if (!scene) return res.json({ success: false, message: 'Scene not found.' });
-        const opts = { ...renderOptsFrom(req.body || {}, scene), forceAudio: true }; // Re-render always regenerates TTS
+        const opts = {
+            ...renderOptsFrom(req.body || {}, scene),
+            forceAudio: req.body?.forceAudio !== false,  // Re-render always regenerates TTS unless opted out
+            forceImage: req.body?.forceImage !== false   // Re-render always regenerates the AI image unless opted out (preserves custom uploads)
+        };
         persistVoiceOpts(scene, opts);
         scene.status = 'generating';
         scene.errorMessage = '';
@@ -458,11 +465,11 @@ router.post('/projects/:id/render-all', async (req, res) => {
         const project = await findProjectOr404(req, res); if (!project) return;
         const queue = project.sceneQueue || [];
         if (!queue.length) return res.json({ success: false, message: 'No scenes to render.' });
-        const baseOpts = renderOptsFrom(req.body || {});
+        const baseOpts = { ...renderOptsFrom(req.body || {}), forceImages: !!req.body?.forceImages }; // opt-in: overwrite custom/AI images
         const batchSeed = Date.now() % 997;
         for (let i = 0; i < queue.length; i++) {
             const scene = queue[i];
-            const opts = { ...baseOpts, seed: batchSeed + i * 131 };
+            const opts = { ...baseOpts, seed: batchSeed + i * 131, forceImage: baseOpts.forceImages };
             persistVoiceOpts(scene, opts);
             scene.status = 'generating';
             scene.errorMessage = '';
@@ -577,6 +584,34 @@ router.post('/projects/:id/scenes/:sceneIndex/use-brand-asset', async (req, res)
     }
 });
 
+// POST /api/spark/projects/:id/scenes/:sceneIndex/upload-clip — real video clip (.mp4/.mov/.webm) -> S3
+router.post('/projects/:id/scenes/:sceneIndex/upload-clip', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const idx = Number(req.params.sceneIndex);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Video file is required (field: file).' });
+        const mime = String(file.mimetype || '').toLowerCase();
+        const name = String(file.originalname || '').toLowerCase();
+        if (!mime.startsWith('video/') && !/\.(mp4|mov|webm|m4v)$/i.test(name)) {
+            return res.json({ success: false, message: 'Only video clips are allowed (.mp4/.mov/.webm).' });
+        }
+        const vExt = /webm/.test(mime + name) ? 'webm' : /quicktime|mov/.test(mime + name) ? 'mov' : 'mp4';
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: vExt, contentType: mime || 'video/mp4', req, filename: file.originalname });
+        scene.videoClipUrl = saved.url;
+        scene.providerUsed = 'video-clip-upload';
+        scene.errorMessage = '';
+        if (scene.audioUrl || scene.imageUrl) scene.status = 'ready';
+        await persistScene(project._id, idx, scene);
+        res.json({ success: true, message: 'Scene video clip uploaded.', data: project });
+    } catch (e) {
+        console.error('Spark scene clip upload error:', e.message);
+        res.status(500).json({ success: false, message: `Clip upload failed: ${e.message}` });
+    }
+});
+
 // ---------- Phase 2: AI video translator ----------
 
 // POST /api/spark/projects/:id/translate-video  (multipart file OR JSON { videoUrl|audioUrl|mediaUrl, targetLanguage })
@@ -625,7 +660,8 @@ router.post('/projects/:id/export', async (req, res) => {
             captions: !!body.captions,
             captionPosition: body.captionPosition === 'center' ? 'center' : 'bottom',
             bgmUrl: cleanStr(body.bgmUrl, 1000),
-            bgmVolume: Math.min(0.6, Math.max(0.02, Number(body.bgmVolume) || 0.15))
+            bgmVolume: Math.min(0.6, Math.max(0.02, Number(body.bgmVolume) || 0.15)),
+            transitions: body.transitions !== false // subtle 0.25s fades between scenes (default ON)
         };
 
         await setExportJob(project._id, {

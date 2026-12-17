@@ -15,6 +15,7 @@ const sparkSceneSchema = new mongoose.Schema({
     status: { type: String, enum: ['pending', 'processing', 'generating', 'done', 'ready', 'failed'], default: 'pending' },
     assetUrl: { type: String, default: '' },
     imageUrl: { type: String, default: '' },
+    videoClipUrl: { type: String, default: '' }, // optional real video clip (eco-friendly footage)
     audioUrl: { type: String, default: '' },
     errorMessage: { type: String, default: '' },
     providerUsed: { type: String, default: '' },

@@ -15,6 +15,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
     const [settings, setSettings] = useState({
         resolution: 'auto',
         kenBurns: true,
+        transitions: true,
         captions: true,
         captionPosition: 'bottom',
         bgmUrl: '',
@@ -135,6 +136,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
             {!isTranslator && (
                 <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', marginTop: '12px', alignItems: 'center' }}>
                     <label style={lab}><input type="checkbox" checked={settings.kenBurns} onChange={() => toggle('kenBurns')} /> Ken Burns Motion</label>
+                    <label style={lab} title="Subtle 0.25s fade in/out on each scene clip"><input type="checkbox" checked={settings.transitions} onChange={() => toggle('transitions')} /> Scene Transitions</label>
                     <label style={lab}><input type="checkbox" checked={settings.captions} onChange={() => toggle('captions')} /> Burned Captions</label>
                     {settings.captions && (
                         <select value={settings.captionPosition} onChange={e => setSettings(s => ({ ...s, captionPosition: e.target.value }))} style={selectStyle}>

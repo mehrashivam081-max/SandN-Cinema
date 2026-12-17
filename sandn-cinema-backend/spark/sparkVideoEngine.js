@@ -20,6 +20,19 @@ if (!ffmpegBin) {
 }
 if (!ffmpegBin) ffmpegBin = 'ffmpeg';
 
+// Bundled OFL bold font first (Render Linux has no fonts), then system fallbacks.
+const CAPTION_FONT_CANDIDATES = [
+    path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf'),
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf',
+    '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
+    'C:\\Windows\\Fonts\\arialbd.ttf',
+    'C:\\Windows\\Fonts\\arial.ttf'
+];
+const resolveCaptionFont = () => CAPTION_FONT_CANDIDATES.find(p => { try { return fs.existsSync(p); } catch (e) { return false; } }) || '';
+const CAPTION_FONT = resolveCaptionFont();
+if (CAPTION_FONT) console.log(`🎬 Spark caption font: ${CAPTION_FONT}`);
+
 const runFfmpeg = (args, { timeoutMs = 10 * 60 * 1000 } = {}) => new Promise((resolve, reject) => {
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     let stderr = '';
@@ -73,24 +86,36 @@ const sanitizeName = (v, max = 60) => String(v || 'clip').replace(/[^a-zA-Z0-9._
  * Render one scene clip: cover-crop 9:16, optional Ken Burns zoom, optional burned caption,
  * voiceover audio (or silence). Returns the clip path.
  */
-const renderSceneClip = async ({ imgPath, audioPath, captionText, outPath, W, H, fps, durationSec, kenBurns, captions, captionPosition, tmpDir, idx }) => {
+const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outPath, W, H, fps, durationSec, kenBurns, captions, captionPosition, transitions, tmpDir, idx }) => {
     const dur = Math.max(1, Number(durationSec) || 4);
-    const inputs = ['-y', '-loop', '1', '-framerate', String(fps), '-t', String(dur), '-i', imgPath];
+    const fadeDur = 0.25;
+    const doFades = transitions !== false && dur > fadeDur * 2.5;
+
+    // Video clip scene: loop real footage, cover-crop, mute (voiceover stays separate).
+    // Image scene: looped still + optional Ken Burns zoom.
+    const inputs = ['-y'];
+    let vf;
+    if (clipPath) {
+        inputs.push('-stream_loop', '-1', '-i', clipPath);
+        vf = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},format=yuv420p`;
+    } else {
+        inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(dur), '-i', imgPath);
+        if (kenBurns) {
+            const zIn = idx % 2 === 0; // even scenes zoom in, odd zoom out
+            const zExpr = zIn
+                ? `min(1.0+on*0.0011,1.28)`
+                : `max(1.28-on*0.0011,1.0)`;
+            vf = `scale=${W * 3}:${H * 3}:force_original_aspect_ratio=increase,crop=${W * 3}:${H * 3},` +
+                `zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=${fps},format=yuv420p`;
+        } else {
+            vf = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},format=yuv420p`;
+        }
+    }
+    if (doFades) {
+        vf += `,fade=t=in:st=0:d=${fadeDur},fade=t=out:st=${(dur - fadeDur).toFixed(2)}:d=${fadeDur}`;
+    }
     if (audioPath) inputs.push('-i', audioPath);
     else inputs.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
-
-    // Cover-crop to exact 9:16 (no stretched faces), then optional Ken Burns.
-    let vf;
-    if (kenBurns) {
-        const zIn = idx % 2 === 0; // even scenes zoom in, odd zoom out
-        const zExpr = zIn
-            ? `min(1.0+on*0.0011,1.28)`
-            : `max(1.28-on*0.0011,1.0)`;
-        vf = `scale=${W * 3}:${H * 3}:force_original_aspect_ratio=increase,crop=${W * 3}:${H * 3},` +
-            `zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=${fps},format=yuv420p`;
-    } else {
-        vf = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},format=yuv420p`;
-    }
 
     // Burned-in caption (single line, bold white on dark box). textfile avoids escaping issues.
     const buildVf = (withCaptions) => {
@@ -99,7 +124,8 @@ const renderSceneClip = async ({ imgPath, audioPath, captionText, outPath, W, H,
         fs.writeFileSync(capFile, String(captionText).slice(0, 140), 'utf8');
         const fontSize = Math.max(18, Math.round(H * 0.042));
         const yExpr = captionPosition === 'center' ? 'y=(h-text_h)/2' : `y=h-text_h-${Math.round(H * 0.09)}`;
-        return `${vf},drawtext=textfile='${escFilter(capFile)}':expansion=none:fontsize=${fontSize}:fontcolor=white:` +
+        const fontOpt = CAPTION_FONT ? `fontfile='${escFilter(CAPTION_FONT)}':` : '';
+        return `${vf},drawtext=${fontOpt}textfile='${escFilter(capFile)}':expansion=none:fontsize=${fontSize}:fontcolor=white:` +
             `borderw=2:bordercolor=black@0.65:box=1:boxcolor=black@0.38:boxborderw=14:x=(w-text_w)/2:${yExpr}`;
     };
 
@@ -162,15 +188,15 @@ const resolutionFor = (settings = {}, tier = 'ECO_FREE') => {
 const renderReelExport = async (project, settings = {}, onProgress = () => {}, req) => {
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
     const { W, H, fps, preset, crf } = resolutionFor(settings, tier);
-    const scenes = (project.sceneQueue || []).filter(s => s && (s.imageUrl || s.audioUrl));
+    const scenes = (project.sceneQueue || []).filter(s => s && (s.imageUrl || s.videoClipUrl || s.audioUrl));
 
-    // Fail cleanly if any scene has audio but no image (can't build a visual for it).
-    const missingImage = (project.sceneQueue || [])
+    // Fail cleanly if any scene has audio but NO visual (image or video clip).
+    const missingVisual = (project.sceneQueue || [])
         .map((s, i) => ({ s, i }))
-        .filter(({ s }) => s && !s.imageUrl && (s.audioUrl || s.voiceover || s.onScreenText))
+        .filter(({ s }) => s && !s.imageUrl && !s.videoClipUrl && (s.audioUrl || s.voiceover || s.onScreenText))
         .map(({ s, i }) => `Scene ${s.sceneNumber || i + 1}`);
-    if (missingImage.length) {
-        throw new Error(`${missingImage.join(', ')} missing a keyframe image — render it, pick a Brand Asset, or Upload an image first.`);
+    if (missingVisual.length) {
+        throw new Error(`${missingVisual.join(', ')} missing a visual — render an image, upload a video clip (🎬), pick a Brand Asset, or Upload first.`);
     }
     if (!scenes.length) throw new Error('No rendered scenes to export. Render scenes first.');
 
@@ -181,8 +207,13 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
         const items = [];
         for (let i = 0; i < scenes.length; i++) {
             const s = scenes[i];
-            const imgPath = path.join(tmpDir, `img-${i}.${path.extname(new URL(s.imageUrl).pathname).slice(1) || 'jpg'}`);
-            await downloadToFile(s.imageUrl, imgPath);
+            const imgPath = path.join(tmpDir, `img-${i}.${path.extname(new URL(s.imageUrl || 'x.jpg').pathname).slice(1) || 'jpg'}`);
+            if (s.imageUrl) await downloadToFile(s.imageUrl, imgPath);
+            let clipPath = '';
+            if (s.videoClipUrl) {
+                clipPath = path.join(tmpDir, `clip-${i}.${path.extname(new URL(s.videoClipUrl).pathname).slice(1) || 'mp4'}`);
+                await downloadToFile(s.videoClipUrl, clipPath);
+            }
             let audioPath = '';
             if (s.audioUrl) {
                 audioPath = path.join(tmpDir, `aud-${i}.mp3`);
@@ -191,7 +222,7 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
             const audioDur = audioPath ? await probeDuration(audioPath) : 0;
             // +0.25s breathing pad so voiceover never clips abruptly; silent scenes use durationSec.
             const dur = audioDur ? audioDur + 0.25 : Math.max(1, Number(s.durationSec) || 4);
-            items.push({ s, i, imgPath, audioPath, dur });
+            items.push({ s, i, imgPath, clipPath, audioPath, dur });
         }
 
         // 2) Per-scene clips (low peak RAM)
@@ -202,12 +233,13 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
             onProgress(`Rendering scene ${i + 1}/${items.length}…`, 6 + Math.round((i / items.length) * 68));
             const outPath = path.join(tmpDir, `clip-${i}.mp4`);
             const res = await renderSceneClip({
-                imgPath: it.imgPath, audioPath: it.audioPath,
+                imgPath: it.imgPath, clipPath: it.clipPath, audioPath: it.audioPath,
                 captionText: settings.captions ? captionTextFor(it.s) : '',
                 outPath, W, H, fps, durationSec: it.dur,
                 kenBurns: settings.kenBurns !== false,
                 captions: !!settings.captions,
                 captionPosition: settings.captionPosition === 'center' ? 'center' : 'bottom',
+                transitions: settings.transitions !== false,
                 tmpDir, idx: i
             });
             anyCaptions = anyCaptions || res.captionsBurned;

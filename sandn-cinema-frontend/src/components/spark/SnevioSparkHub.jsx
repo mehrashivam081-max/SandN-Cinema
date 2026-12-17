@@ -156,7 +156,7 @@ const SparkHub = ({ apiBase, getToken }) => {
     // Atomic project patch (title/brief/language/tier/bible/sceneQueue) — used by edit modal + scene queue ops.
     const updateProject = async (project, body) => {
         try {
-            const res = await axios.patch(`${sparkBase}/projects/${project._id}`, body, { headers: headers() });
+            const res = await axios.put(`${sparkBase}/projects/${project._id}`, body, { headers: headers() });
             if (res.data?.success) {
                 setSelected(prev => (prev?._id === project._id ? res.data.data : prev));
                 await loadProjects();

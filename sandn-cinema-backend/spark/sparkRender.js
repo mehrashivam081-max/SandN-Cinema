@@ -12,13 +12,16 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
     let imageProvider = scene.providerUsed ? String(scene.providerUsed).split('+')[0] : '';
     let audioProvider = '';
 
-    if (!imageUrl) {
+    // forceImage regenerates even when scene.imageUrl exists; on AI failure the old image is preserved.
+    if (!imageUrl || opts.forceImage) {
+        const previousImageUrl = imageUrl;
         try {
             const img = await generateSceneImage(project, scene, req, { seed: opts.seed });
-            imageUrl = img.imageUrl || '';
-            imageProvider = img.providerUsed || '';
+            imageUrl = img.imageUrl || previousImageUrl || '';
+            imageProvider = img.providerUsed || imageProvider;
         } catch (e) {
             errors.push(`image: ${e.message}`);
+            imageUrl = previousImageUrl || imageUrl;
         }
     }
 
