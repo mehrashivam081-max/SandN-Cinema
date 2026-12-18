@@ -28,12 +28,17 @@ self.addEventListener('fetch', event => {
   // 🔥 FIREWALL: Sirf apni website (same origin) aur GET requests ko handle karo
   // Google, Firebase, Cloudinary ya POST API calls ko bypass kar do!
   if (event.request.method !== 'GET' || !event.request.url.startsWith(self.location.origin)) {
-    return; 
+    return;
+  }
+
+  // 🛑 Dev mode: service workers cause "Failed to fetch" noise on localhost
+  if (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') {
+    return;
   }
 
   event.respondWith(
-    caches.match(event.request).then(response => {
-      return response || fetch(event.request);
-    })
+    caches.match(event.request)
+      .then(response => response || fetch(event.request))
+      .catch(() => Response.error()) // clean network-error response — no unhandled rejection spam
   );
 });

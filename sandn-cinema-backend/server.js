@@ -92,16 +92,16 @@ const GiftCard = mongoose.models.GiftCard || mongoose.model('GiftCard', giftCard
 // ✅ Setup Multer for MULTIPLE File Uploads
 const multer = require('multer');
 const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir); 
-}
+try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (e) { console.error('⚠️ uploads dir init failed:', e.message); }
 
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        cb(null, 'uploads/');
+        // Absolute path — immune to CWD differences on Render Linux
+        cb(null, uploadDir);
     },
     filename: function (req, file, cb) {
-        cb(null, Date.now() + '-' + file.originalname.replace(/\s+/g, '-')); 
+        const safe = String(file.originalname || 'file').replace(/[^\w.\-]+/g, '_').slice(-80);
+        cb(null, Date.now() + '-' + safe);
     }
 });
 const upload = multer({ storage: storage }); // 📂 FFmpeg और पुराने कोड के लिए (Disk)
@@ -234,7 +234,7 @@ app.use(cors({
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true })); // ✅ REQUIRED FOR INSTAMOJO WEBHOOK
 // ✅ Make 'uploads' folder publicly accessible
-app.use('/uploads', express.static('uploads')); 
+app.use('/uploads', express.static(uploadDir)); 
 
 mongoose.connect(MONGO_URI)
     .then(() => console.log("✅ MongoDB Connected"))
@@ -1751,6 +1751,20 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
             }
         }
 
+        // 🛡️ IMAGE DECODE GUARD: sharp cannot decode every "image/*" upload
+        // (iPhone HEIC, odd camera RAW, corrupt files). Probe once — if it
+        // fails we still upload the ORIGINAL bytes (clouds accept any file);
+        // we only skip compression + watermark preview.
+        let sharpReadable = false;
+        if (isImage) {
+            try {
+                const meta = await sharp(filePath, { failOn: 'none' }).metadata();
+                sharpReadable = !!(meta && meta.width && meta.height);
+            } catch (probeErr) {
+                console.warn(`⚠️ sharp could not decode ${req.file.originalname} (${req.file.mimetype}) — uploading original without watermark:`, probeErr.message);
+            }
+        }
+
         let uploadedUrl = '';
         let previewUrl = '';
 
@@ -1758,7 +1772,7 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
 
         // 🔥 THE ULTIMATE FIX: Smart Auto-Compress for MAX Quality (Target 7.5MB - 9.0MB)
         // 🛑 RULE: Agar file pehle se 9.0 MB se chhoti hai, toh yeh IF block chalega hi nahi! (100% Original file jayegi)
-        if (activeCloud.provider === 'CLOUDINARY' && isImage && fileSizeMB > 9.0) {
+        if (activeCloud.provider === 'CLOUDINARY' && isImage && sharpReadable && fileSizeMB > 9.0) {
             console.log(`⚠️ Heavy Image Detected (${fileSizeMB.toFixed(2)}MB). Compressing to sweet spot (7.5MB - 9.0MB)...`);
             const compressedPath = filePath + '_comp.jpg';
             let currentQuality = 100; 
@@ -1789,8 +1803,9 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
 
         let watermarkedBuffer = null;
 
-        // 🎨 WATERMARK PROCESSING
-        if (isImage && skipPreview !== 'true') {
+        // 🎨 WATERMARK PROCESSING (skipped safely when sharp can't decode the file)
+        if (isImage && sharpReadable && skipPreview !== 'true') {
+            try {
             const image = sharp(filePath);
             const metadata = await image.metadata();
             
@@ -1802,10 +1817,14 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
             const svgWatermark = `<svg width="${finalWidth}" height="${finalHeight}"><text x="50%" y="50%" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="${fontSize}" font-family="Arial" font-weight="bold" transform="rotate(-30 ${finalWidth/2} ${finalHeight/2})">SNEVIO PREVIEW</text></svg>`;
 
             watermarkedBuffer = await image
-                .resize({ width: finalWidth }) 
+                .resize({ width: finalWidth })
                 .composite([{ input: Buffer.from(svgWatermark), gravity: 'center' }])
                 .jpeg({ quality: 75 })
                 .toBuffer();
+            } catch (wmErr) {
+                console.warn(`⚠️ Watermark preview skipped for ${req.file.originalname}:`, wmErr.message);
+                watermarkedBuffer = null;
+            }
         }
 
         // 🚀 CLOUD UPLOAD LOGIC (retryable — falls back to AWS S3 on runtime failure)
@@ -1908,9 +1927,18 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
         res.json({ success: true, url: uploadedUrl, previewUrl: previewUrl || uploadedUrl, provider: activeCloud.provider });
 
     } catch (error) {
-        console.error("🚨 CLOUD UPLOAD CRASHED!", error);
-        if (req.file && req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); 
-        res.status(500).json({ success: false, message: "Secure upload failed. Check logs." });
+        // 🧾 STRUCTURED ERROR LOG — real reason lands in Render logs
+        console.error("🚨 CLOUD UPLOAD CRASHED!", {
+            message: error?.message,
+            stack: error?.stack,
+            file: req.file ? { name: req.file.originalname, mimetype: req.file.mimetype, size: req.file.size } : null,
+            user: req.user ? { mobile: req.user.mobile, role: req.user.role } : null
+        });
+        if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (_) {}
+        }
+        const reason = String(error?.message || 'unknown error').replace(/\s+/g, ' ').slice(0, 180);
+        res.status(500).json({ success: false, message: `Secure upload failed: ${reason}` });
     }
 });
 
@@ -3373,13 +3401,22 @@ app.post('/api/auth/delete-service', async (req, res) => {
 
 app.post('/api/auth/update-service', async (req, res) => {
     try {
-        const { id, ...updateData } = req.body;
-        
+        const { id, ...updateData } = req.body || {};
+        if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, message: "Invalid service id." });
+        }
+
+        // Strip undefined/nulls so a partial update never wipes stored fields,
+        // and the cover imageUrl is only touched when the client sends one.
+        Object.keys(updateData).forEach(k => { if (updateData[k] === undefined) delete updateData[k]; });
+
         if (updateData.startingPrice !== undefined || updateData.discountPercentage !== undefined) {
              const existingService = await Service.findById(id);
-             const price = updateData.startingPrice !== undefined ? updateData.startingPrice : existingService.startingPrice;
-             const discount = updateData.discountPercentage !== undefined ? updateData.discountPercentage : (existingService.discountPercentage || 0);
-             
+             if (!existingService) {
+                 return res.status(404).json({ success: false, message: "Service not found — it may have been deleted." });
+             }
+             const price = updateData.startingPrice !== undefined ? Number(updateData.startingPrice) : existingService.startingPrice;
+             const discount = updateData.discountPercentage !== undefined ? Number(updateData.discountPercentage) || 0 : (existingService.discountPercentage || 0);
              updateData.finalPrice = price - ((price * discount) / 100);
         }
 
@@ -3390,8 +3427,8 @@ app.post('/api/auth/update-service', async (req, res) => {
             res.json({ success: false, message: "Service not found." });
         }
     } catch (e) {
-        console.error("Update Service Error:", e);
-        res.status(500).json({ success: false, message: "Failed to update service." });
+        console.error("Update Service Error:", { message: e?.message, stack: e?.stack, id: req.body?.id });
+        res.status(500).json({ success: false, message: `Failed to update service: ${String(e?.message || 'unknown').slice(0, 150)}` });
     }
 });
 

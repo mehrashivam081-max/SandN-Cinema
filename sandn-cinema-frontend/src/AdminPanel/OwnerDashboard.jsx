@@ -5,6 +5,7 @@ import useBackButton from '../hooks/useBackButton';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import io from 'socket.io-client'; // 👈 NAYA: Socket.io Client Import.
+import SnevioSparkHub from '../components/spark/SnevioSparkHub'; // ✨ SNEVIO SPARK (isolated module)
 
 const API_BASE = import.meta.env.VITE_API_BASE;
 const SERVER_URL = import.meta.env.VITE_SERVER_URL;
@@ -1998,7 +1999,8 @@ const handleEditFileUpload = async (e, isFolder = false) => {
             }
         } catch (error) {
             console.error("Save Service Error:", error);
-            alert("Upload Error. Please check your connection.");
+            const backendMsg = error.response?.data?.message || error.response?.data?.error;
+            alert(backendMsg || (error.request ? "Server error — please try again." : `Upload Error: ${error.message}`));
         } finally {
             setLoading(false);
         }
@@ -2611,6 +2613,7 @@ const handleEditFileUpload = async (e, isFolder = false) => {
                                 <li className={activeTab === 'SUB_ADMIN' ? 'active' : ''} onClick={() => { setActiveTab('SUB_ADMIN'); setOpenDropdown(null); }}>🧑‍💼 Sub-Admins</li> 
                                 <li className={activeTab === 'CAREERS' ? 'active' : ''} onClick={() => { setActiveTab('CAREERS'); setOpenDropdown(null); }}>💼 Job Vacancies</li>
                                 <li className={activeTab === 'SETTINGS' ? 'active' : ''} onClick={() => { setActiveTab('SETTINGS'); setOpenDropdown(null); }}>⚙️ Settings</li>
+                                <li className={activeTab === 'SPARK' ? 'active' : ''} onClick={() => { setActiveTab('SPARK'); setOpenDropdown(null); }} style={{color: '#f1c40f', fontWeight: 'bold'}}>✨ Snevio Spark</li>
                             </div>
                         )}
                     </div>
@@ -4415,7 +4418,13 @@ const handleEditFileUpload = async (e, isFolder = false) => {
                         </div>
                     </div>
                 )}
-            </main>
+                            {/* ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio (Phase 1) */}
+                {activeTab === 'SPARK' && (
+                    <div className="view-section">
+                        <SnevioSparkHub apiBase={API_BASE} getToken={getValidToken} />
+                    </div>
+                )}
+            </main>
         </div>
     );
 };
