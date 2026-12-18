@@ -1216,6 +1216,30 @@ const getEmergencyS3Cloud = async () => {
     }
 };
 
+// 🛡️ S3 ACL GUARD: buckets set to "Bucket owner enforced" reject ACL:'public-read'
+// with AccessControlListNotSupported. s3UploadSmart retries once WITHOUT the ACL
+// (works for AWS S3, Cloudflare R2 and Storj — none require canned ACLs).
+const isAclNotSupported = (err) => /AccessControlListNotSupported|does not allow ACLs|ACLs? (are|is) not allowed/i.test(`${err?.code || ''} ${err?.message || ''}`);
+const s3UploadSmart = async (s3, params) => {
+    try {
+        return await s3.upload({ ...params, ACL: 'public-read' }).promise();
+    } catch (e) {
+        if (!isAclNotSupported(e)) throw e;
+        console.warn('⚠️ S3 bucket rejects canned ACLs (Bucket owner enforced) — retrying upload without ACL.');
+        const { ACL, ...rest } = params;
+        return await s3.upload(rest).promise();
+    }
+};
+// Presigned PUT URLs can't "retry" — probe bucket ownership once and omit ACL
+// only when the bucket enforces BucketOwnerEnforced. Probe failure → keep ACL
+// (preserves legacy behavior for providers like R2/Storj).
+const bucketEnforcesOwnership = async (s3, bucket) => {
+    try {
+        const r = await s3.getBucketOwnershipControls({ Bucket: bucket }).promise();
+        return r?.OwnershipControls?.Rules?.[0]?.ObjectOwnership === 'BucketOwnerEnforced';
+    } catch { return false; }
+};
+
 // Throttled admin alert (max once per hour) when the S3 fallback kicks in
 let lastCloudFallbackAlertAt = 0;
 const alertAdminCloudFallback = async (reason, failedCloudName) => {
@@ -1640,8 +1664,11 @@ app.post('/api/auth/generate-upload-signature', authenticateToken, async (req, r
             const fileKey = `${cloudFolder}/${Date.now()}_${cleanFileName}`;
             
             // Generate a 1-Hour Valid URL for Frontend to push file directly
+            // 🛡️ Omit ACL when the bucket enforces BucketOwnerEnforced (ACLs disabled)
+            const omitAcl = await bucketEnforcesOwnership(s3, activeCloud.credentials.bucketName);
             const signedUrl = await s3.getSignedUrlPromise('putObject', {
-                Bucket: activeCloud.credentials.bucketName, Key: fileKey, Expires: 3600, ContentType: fileType || 'application/octet-stream', CacheControl: 'public, max-age=31536000, immutable', ACL: 'public-read'
+                Bucket: activeCloud.credentials.bucketName, Key: fileKey, Expires: 3600, ContentType: fileType || 'application/octet-stream', CacheControl: 'public, max-age=31536000, immutable',
+                ...(omitAcl ? {} : { ACL: 'public-read' })
             });
             
             return res.json({ 
@@ -1875,19 +1902,17 @@ app.post('/api/auth/proxy-upload', authenticateToken, upload.single('file'), asy
                     Bucket: cloud.credentials.bucketName,
                     Key: `snevio/media/${Date.now()}_${req.file.originalname.replace(/\s+/g, '_')}`,
                     Body: fs.createReadStream(filePath),
-                    ACL: 'public-read',
                     ContentType: contentType,
                     CacheControl: 'public, max-age=31536000, immutable'
                 };
-                upUrl = (await s3.upload(originalParams).promise()).Location;
-                prevUrl = (isImage && watermarkedBuffer) ? (await s3.upload({
+                upUrl = (await s3UploadSmart(s3, originalParams)).Location;
+                prevUrl = (isImage && watermarkedBuffer) ? (await s3UploadSmart(s3, {
                     Bucket: cloud.credentials.bucketName,
                     Key: `snevio/media/preview_${Date.now()}_${req.file.originalname.replace(/\s+/g, '_')}`,
                     Body: watermarkedBuffer,
-                    ACL: 'public-read',
                     ContentType: 'image/jpeg',
                     CacheControl: 'public, max-age=31536000, immutable'
-                }).promise()).Location : upUrl;
+                })).Location : upUrl;
             } else {
                 throw new Error(`Unsupported cloud provider: ${cloud.provider}`);
             }
@@ -2079,14 +2104,13 @@ app.post('/api/studio/upload-profile-media', authenticateToken, upload.single('f
                     accessKeyId: c.apiKey, secretAccessKey: c.apiSecret, region: c.region || 'us-east-1', signatureVersion: 'v4',
                     endpoint: cloud.provider === 'STORJ' ? 'https://gateway.storjshare.io' : (cloud.provider === 'CLOUDFLARE_R2' ? c.cloudName : undefined)
                 });
-                return (await s3.upload({
+                return (await s3UploadSmart(s3, {
                     Bucket: c.bucketName,
                     Key: `${profileFolder}/${Date.now()}_${safeName}`,
                     Body: fs.createReadStream(req.file.path),
-                    ACL: 'public-read',
                     ContentType: req.file.mimetype || 'image/jpeg',
                     CacheControl: 'public, max-age=31536000, immutable'
-                }).promise()).Location;
+                })).Location;
             } else if (cloud.provider === 'IMGBB') {
                 const base64Data = fs.readFileSync(req.file.path, { encoding: 'base64' });
                 const imgbbRes = await axios.post(`https://api.imgbb.com/1/upload?key=${c.apiKey}`, new URLSearchParams({ image: base64Data }));
