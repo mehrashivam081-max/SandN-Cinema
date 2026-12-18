@@ -34,7 +34,7 @@ const MODES = [
     }
 ];
 
-const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGenerate, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken, renderBusy, onEditProject }) => {
+const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGenerate, onCreate, onGenerate, onApprove, onStatus, onNewProject, sparkBase, getToken, renderBusy, onEditProject, actionsLocked = false }) => {
     const [showCreate, setShowCreate] = useState(null); // mode key being configured
     const [form, setForm] = useState({ title: '', targetAudience: '', language: 'hinglish', tone: 'premium emotional', characterFaceUrl: '', inputText: '', targetLanguage: '' });
     const [edited, setEdited] = useState({}); // optionId -> {hookLine, fullScript} drafts
@@ -202,7 +202,7 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
                             {onNewProject && (
                                 <button onClick={onNewProject} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>＋ New Project</button>
                             )}
-                            <button onClick={() => onGenerate(project)} disabled={genActive} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: genActive ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: genActive ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <button onClick={() => onGenerate(project)} disabled={genActive || actionsLocked} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: (genActive || actionsLocked) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (genActive || actionsLocked) ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                 {genActive ? (
                                     <>
                                         <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', border: '2px solid #0B0B0E', borderTopColor: 'transparent', animation: 'sparkSpin 0.8s linear infinite' }} />
@@ -280,7 +280,7 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
                                                 </>
                                             )}
                                             {project.status === 'ACTIVE' && !isApproved && (
-                                                <button onClick={() => handleApprove(opt.id)} disabled={busy === 'approve' || renderBusy} style={{ flex: 1, padding: '10px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontSize: '12px', fontWeight: 'bold', opacity: (busy === 'approve' || renderBusy) ? 0.6 : 1 }}>
+                                                <button onClick={() => handleApprove(opt.id)} disabled={busy === 'approve' || renderBusy || actionsLocked} style={{ flex: 1, padding: '10px', border: 'none', borderRadius: '8px', cursor: (busy === 'approve' || renderBusy || actionsLocked) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontSize: '12px', fontWeight: 'bold', opacity: (busy === 'approve' || renderBusy || actionsLocked) ? 0.6 : 1 }}>
                                                     {busy === 'approve' ? 'Queueing…' : renderBusy ? '⏳ Rendering…' : '✅ Approve & Queue Scenes'}
                                                 </button>
                                             )}
@@ -293,9 +293,9 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
                     )}
 
                     {project.sceneQueue?.length > 0 && (
-                        <div style={{ marginTop: '14px', padding: '12px 14px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
-                            <div style={{ color: GOLD, fontSize: '11px', fontWeight: 'bold', letterSpacing: '1px' }}>🎞️ SCENE QUEUE — {project.sceneQueue.length} scenes</div>
-                            <p style={{ color: '#888', fontSize: '12px', margin: '6px 0 0' }}>Statuses: {project.sceneQueue.map(s => s.status).join(' • ')} — render keyframes & voiceovers in the Scene Assets panel below.</p>
+                        <div style={{ marginTop: '14px', padding: '10px 14px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                            <span className="spark-pill spark-pill-eco" style={{ fontSize: '11px' }}>🎞️ {project.sceneQueue.length} scene{project.sceneQueue.length > 1 ? 's' : ''} queued</span>
+                            <span style={{ color: '#888', fontSize: '11.5px' }}>Manage cast & scenes in <b style={{ color: GOLD }}>Step 2 → Step 3</b> below — visuals, voiceovers & face locks live there.</span>
                         </div>
                     )}
                 </div>

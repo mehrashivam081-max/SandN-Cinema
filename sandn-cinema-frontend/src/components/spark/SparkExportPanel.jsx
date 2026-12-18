@@ -11,7 +11,7 @@ const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 
-const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, onExportBusy, isTranslator }) => {
+const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, onExportBusy, isTranslator, activeJob, setActiveJob }) => {
     const [settings, setSettings] = useState({
         resolution: 'auto',
         kenBurns: true,
@@ -46,6 +46,17 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
     // Report export activity upward so scene controls lock during FFmpeg render.
     useEffect(() => { onExportBusy?.(job?.status === 'RENDERING'); }, [job?.status, onExportBusy]);
     useEffect(() => () => onExportBusy?.(false), [onExportBusy]);
+
+    // Phase 5A — register the FFmpeg export in the hub's unified job bar (with real cancel).
+    useEffect(() => {
+        if (!setActiveJob) return;
+        if (job?.status === 'RENDERING') {
+            setActiveJob({ type: 'export', label: `Exporting Final MP4 — ${Math.max(0, Math.min(100, Number(job.progress) || 0))}%${job.stage ? ` · ${job.stage}` : ''}`, cancelFn: cancelExportJob });
+        } else if (activeJob?.type === 'export') {
+            setActiveJob(null);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [job?.status, job?.progress, job?.stage]);
 
     // Poll export-status every 2.5s while rendering
     useEffect(() => {

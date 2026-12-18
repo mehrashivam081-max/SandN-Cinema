@@ -131,12 +131,23 @@ router.post('/projects/:id/generate', async (req, res) => {
         project.sceneQueue = result.sceneQueue;
         if (Array.isArray(result.characters) && result.characters.length) {
             // Preserve any manually uploaded faces on matching character keys.
-            const prevByKey = new Map((project.characters || []).map(c => [c.key, c]));
-            project.characters = result.characters.map(c => {
+            const prevChars = (project.characters || []).map(c => (c.toObject ? c.toObject() : { ...c }));
+            const prevByKey = new Map(prevChars.map(c => [c.key, c]));
+            const detected = result.characters.map(c => {
                 const prev = prevByKey.get(c.key);
                 return prev?.refImageUrl ? { ...c, faceMode: 'MANUAL', refImageUrl: prev.refImageUrl } : c;
             });
+            // Phase 5A — manual faces the new script doesn't use are preserved on the Saved Faces shelf.
+            const usedKeys = new Set((result.sceneQueue || []).flatMap(s => s.characterKeys || []));
+            prevChars.forEach(prev => {
+                if (prev.faceMode === 'MANUAL' && prev.refImageUrl && !detected.some(c => c.key === prev.key)) {
+                    detected.push({ ...prev, unusedInScript: true });
+                }
+            });
+            detected.forEach(c => { if (c.unusedInScript === undefined) c.unusedInScript = c.faceMode === 'MANUAL' && !usedKeys.has(c.key); });
+            project.characters = detected;
             project.castReviewed = false; // new script -> cast must be re-confirmed
+            project.castVersion = (Number(project.castVersion) || 1) + 1;
         }
         project.approvedOptionId = '';
         project.lastProviders = result.providers;
@@ -172,6 +183,7 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     audioTier: ['ECO_FREE', 'PRO_PAID'].includes(s.audioTier) ? s.audioTier : '',
     audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
     audioDurationSec: Number(s.audioDurationSec) || 0,
+    syncedCastVersion: Number(s.syncedCastVersion) || 0,
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -285,6 +297,9 @@ router.put('/projects/:id/approve', async (req, res) => {
         const approved = (project.options || []).find(o => o.id === optId) || project.options[0];
         if (!approved) return res.json({ success: false, message: 'No option available to approve.' });
 
+        // Phase 5A — switching script options (A→B) wipes stale engine/asset state.
+        const isOptionSwitch = !!project.approvedOptionId && approved.id !== project.approvedOptionId;
+        const prevApprovedId = project.approvedOptionId;
         project.approvedOptionId = approved.id;
 
         // Populate sceneQueue as pending (from edited queue or approved option scenes)
@@ -309,6 +324,7 @@ router.put('/projects/:id/approve', async (req, res) => {
                 audioTier: ['ECO_FREE', 'PRO_PAID'].includes(s.audioTier) ? s.audioTier : '',
                 audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
                 audioDurationSec: Number(s.audioDurationSec) || 0,
+                syncedCastVersion: Number(s.syncedCastVersion) || 0,
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -333,10 +349,55 @@ router.put('/projects/:id/approve', async (req, res) => {
                 videoErrorMessage: '',
                 motionPrompt: '',
                 characterKeys: Array.isArray(s.characterKeys) ? s.characterKeys.slice(0, 6) : [],
+                syncedCastVersion: 0,
                 audioUrl: '',
                 errorMessage: '',
                 providerUsed: ''
             }));
+        }
+
+        // Phase 5A — option switch: reset ALL engine/asset fields so fresh scenes
+        // never show stale pills (Eco · Cloudflare AI etc.) from the old script.
+        if (isOptionSwitch && project.sceneQueue.length) {
+            project.sceneQueue = project.sceneQueue.map(s => {
+                const o = s.toObject ? s.toObject() : { ...s };
+                return {
+                    ...o,
+                    status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '',
+                    videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '',
+                    providerUsed: '', audioProviderUsed: '', visualTier: '', audioTier: '',
+                    audioDurationSec: 0, audioUrl: '', errorMessage: '', syncedCastVersion: 0
+                };
+            });
+        }
+
+        // Phase 5A — merge the approved option's detected cast; preserved manual faces
+        // that aren't in the new script get unusedInScript:true (Saved Faces shelf).
+        {
+            const usedKeys = new Set((project.sceneQueue || []).flatMap(s => s.characterKeys || []));
+            const prevChars = (project.characters || []).map(c => (c.toObject ? c.toObject() : { ...c }));
+            const prevByKey = new Map(prevChars.map(c => [c.key, c]));
+            const approvedCast = Array.isArray(approved.characters) && approved.characters.length ? approved.characters : null;
+            if (approvedCast) {
+                const detected = sanitizeCharacters(approvedCast);
+                const merged = detected.map(c => {
+                    const prev = prevByKey.get(c.key);
+                    const keep = prev?.faceMode === 'MANUAL' && prev?.refImageUrl;
+                    return { ...c, faceMode: keep ? 'MANUAL' : c.faceMode, refImageUrl: keep ? prev.refImageUrl : (c.refImageUrl || ''), unusedInScript: !usedKeys.has(c.key) && !!(keep || c.faceMode === 'MANUAL') };
+                });
+                prevChars.forEach(prev => {
+                    if (prev.faceMode === 'MANUAL' && prev.refImageUrl && !merged.some(c => c.key === prev.key)) {
+                        merged.push({ ...prev, unusedInScript: !usedKeys.has(prev.key) });
+                    }
+                });
+                project.characters = merged;
+            } else if (isOptionSwitch || prevApprovedId) {
+                // Re-flag unused faces against the new scene tags even without new cast data.
+                project.characters = prevChars.map(c => ({ ...c, unusedInScript: c.faceMode === 'MANUAL' && c.refImageUrl ? !usedKeys.has(c.key) : false }));
+            }
+            // Fresh cast check required whenever scenes were (re)queued for an option.
+            project.castReviewed = false;
+            project.castVersion = (Number(project.castVersion) || 1) + 1;
         }
 
         // Lock continuity memory
@@ -448,6 +509,7 @@ const applySceneAssets = (scene, assets) => {
     if (assets.audioTier) scene.audioTier = assets.audioTier;
     if (assets.audioProviderUsed !== undefined) scene.audioProviderUsed = assets.audioProviderUsed;
     if (assets.audioDurationSec) scene.audioDurationSec = assets.audioDurationSec;
+    if (assets.syncedCastVersion !== undefined) scene.syncedCastVersion = assets.syncedCastVersion;
     scene.status = assets.ok ? 'ready' : 'failed';
     if (!scene.assetUrl && scene.imageUrl) scene.assetUrl = scene.imageUrl;
 };
@@ -716,18 +778,22 @@ router.post('/projects/:id/extract-cast', async (req, res) => {
             const prev = prevByKey.get(c.key);
             return prev ? { ...c, appearanceDesc: c.appearanceDesc || prev.appearanceDesc, faceMode: prev.faceMode || 'AUTO', refImageUrl: prev.refImageUrl || '' } : c;
         });
-        // Preserve manual characters the AI didn't re-detect.
-        (project.characters || []).forEach(prev => {
-            if (prev.faceMode === 'MANUAL' && prev.refImageUrl && !merged.some(c => c.key === prev.key)) merged.push(prev);
-        });
-
+        // Preserve manual characters the AI didn't re-detect (Saved Faces shelf).
         const sceneQueue = (project.sceneQueue || []).map((s, i) => ({
             ...s.toObject ? s.toObject() : s,
             characterKeys: sceneCharacterMap[i] && sceneCharacterMap[i].length ? sceneCharacterMap[i] : (s.characterKeys || [])
         }));
+        const usedKeys = new Set(sceneQueue.flatMap(s => s.characterKeys || []));
+        (project.characters || []).forEach(prev => {
+            const p = prev.toObject ? prev.toObject() : prev;
+            if (p.faceMode === 'MANUAL' && p.refImageUrl && !merged.some(c => c.key === p.key)) {
+                merged.push({ ...p, unusedInScript: !usedKeys.has(p.key) });
+            }
+        });
+        merged.forEach(c => { if (c.unusedInScript === undefined) c.unusedInScript = !usedKeys.has(c.key) && c.faceMode === 'MANUAL'; });
 
         const updated = await SparkProject.findByIdAndUpdate(req.params.id, {
-            $set: { characters: merged, sceneQueue, castReviewed: false }
+            $set: { characters: merged, sceneQueue, castReviewed: false, castVersion: (Number(project.castVersion) || 1) + 1 }
         }, { new: true });
         res.json({ success: true, message: `Detected ${merged.length} character(s).`, data: updated });
     } catch (e) {
@@ -753,9 +819,11 @@ router.put('/projects/:id/characters', async (req, res) => {
                 return {
                     ...c,
                     faceMode: keepFace ? 'MANUAL' : 'AUTO',
-                    refImageUrl: keepFace ? (incoming?.refImageUrl || prev?.refImageUrl || '') : ''
+                    refImageUrl: keepFace ? (incoming?.refImageUrl || prev?.refImageUrl || '') : '',
+                    unusedInScript: !!(incoming?.unusedInScript ?? prev?.unusedInScript)
                 };
             });
+            $set.castVersion = (Number(project.castVersion) || 1) + 1; // cast modified -> scenes need re-sync
         }
         if (castReviewed !== undefined) $set.castReviewed = !!castReviewed;
         if (Array.isArray(sceneCharacterKeys)) {
@@ -803,6 +871,7 @@ router.post('/projects/:id/characters/:charKey/upload-face', sparkUpload.any(), 
             $set.characterRefUrl = refUrl;
             $set.characterName = chars[idx].name || '';
         }
+        $set.castVersion = (Number(project.castVersion) || 1) + 1;
         const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
         res.json({ success: true, message: `Face locked for ${chars[idx].name || charKey}.`, data: updated });
     } catch (e) {
@@ -829,6 +898,7 @@ router.delete('/projects/:id/characters/:charKey/face', async (req, res) => {
             $set.characterRefUrl = '';
             $set.characterName = '';
         }
+        $set.castVersion = (Number(project.castVersion) || 1) + 1;
         const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
         res.json({ success: true, message: 'Face reset to AI Auto.', data: updated });
     } catch (e) {

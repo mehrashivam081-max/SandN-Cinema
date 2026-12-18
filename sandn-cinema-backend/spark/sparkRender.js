@@ -38,6 +38,7 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
     let imageProvider = scene.providerUsed ? String(scene.providerUsed).split('+')[0] : '';
     let audioProvider = '';
     let audioDurationSec = Number(scene.audioDurationSec) || 0;
+    let imageRendered = false; // Phase 5A — only stamp syncedCastVersion on a FRESH visual
 
     // forceImage regenerates even when scene.imageUrl exists; on AI failure the old image is preserved.
     if (!imageUrl || opts.forceImage) {
@@ -46,6 +47,7 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
             const img = await generateSceneImage(project, scene, req, { seed: opts.seed });
             imageUrl = img.imageUrl || previousImageUrl || '';
             imageProvider = img.providerUsed || imageProvider;
+            if (img.imageUrl) imageRendered = true;
         } catch (e) {
             errors.push(`image: ${e.message}`);
             imageUrl = previousImageUrl || imageUrl;
@@ -78,6 +80,7 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
         audioTier: audioTierFor(audioProvider || ''),
         audioProviderUsed: audioProvider || '',
         audioDurationSec,
+        syncedCastVersion: imageRendered ? (Number(project.castVersion) || 1) : (Number(scene.syncedCastVersion) || 0),
         errorMessage: errors.join(' | ').slice(0, 1000),
         ok: !!(imageUrl || audioUrl)
     };

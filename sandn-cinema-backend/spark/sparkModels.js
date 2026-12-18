@@ -29,6 +29,7 @@ const sparkSceneSchema = new mongoose.Schema({
     audioUrl: { type: String, default: '' },
     errorMessage: { type: String, default: '' },
     providerUsed: { type: String, default: '' },
+    syncedCastVersion: { type: Number, default: 0 }, // Phase 5A — cast version this scene's visual was rendered against
     // Phase 2.5 — neural voice settings for the voiceover
     voice: { type: String, default: '' },   // e.g. hi-IN-MadhurNeural
     rate: { type: Number, default: 0 },     // speech rate % (-50..+50), 0 = default
@@ -84,9 +85,11 @@ const sparkProjectSchema = new mongoose.Schema({
         role: { type: String, enum: ['MAIN', 'SUPPORTING'], default: 'SUPPORTING' },
         appearanceDesc: { type: String, default: '' },   // concise visual anchor for prompt consistency
         faceMode: { type: String, enum: ['AUTO', 'MANUAL'], default: 'AUTO' },
-        refImageUrl: { type: String, default: '' }       // permanent S3 URL when MANUAL
+        refImageUrl: { type: String, default: '' },      // permanent S3 URL when MANUAL
+        unusedInScript: { type: Boolean, default: false } // Phase 5A — preserved face from a previous script option
     }],
     castReviewed: { type: Boolean, default: false },    // true once user confirms cast before rendering
+    castVersion: { type: Number, default: 1 },          // Phase 5A — bumps on every cast mutation; scenes track syncedCastVersion
 
     // Raw user input (story text, translator target lang, etc.)
     inputText: { type: String, default: '' },

@@ -15,7 +15,7 @@ const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 const LANGS = ['hindi', 'english', 'hinglish', 'marathi', 'gujarati', 'tamil', 'telugu', 'punjabi', 'spanish'];
 
-const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) => {
+const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier, activeJob, setActiveJob }) => {
     const [file, setFile] = useState(null);
     const [mediaUrl, setMediaUrl] = useState('');
     const [targetLanguage, setTargetLanguage] = useState(project?.inputMeta?.targetLanguage || 'hindi');
@@ -145,7 +145,7 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier }) 
                     </div>
 
                     {/* Phase 3 — dubbed MP4 export */}
-                    <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} isTranslator={true} />
+                    <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} isTranslator={true} activeJob={activeJob} setActiveJob={setActiveJob} />
 
                     {translation.socialKit && Object.keys(translation.socialKit).length > 0 && (
                         <SparkLaunchKit options={[{ id: 'T', label: `Translated Launch Kit (${targetLanguage})`, hookLine: translation.translatedTranscript?.slice(0, 120), socialMediaKit: translation.socialKit }]} />

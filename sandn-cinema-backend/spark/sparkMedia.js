@@ -341,7 +341,7 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
 // ---------- Scene visual generation ----------
 
 // Enforced on EVERY image provider so free models never drift into glamour/collage outputs.
-const IMAGE_STYLE_SUFFIX = 'single full-bleed 9:16 vertical cinematic photo, authentic modern Indian studio or festive attire, bright cinematic warm lighting, natural candid expression, sharp focus, photorealistic, no collage, no split screen, no text, no watermark';
+const IMAGE_STYLE_SUFFIX = 'single full-bleed 9:16 vertical cinematic photo, authentic modern Indian studio or festive attire, bright cinematic warm lighting, natural candid expression, sharp focus, photorealistic, no collage, no split screen, no text, no watermark, no readable words, letters, logos, app screens or UI anywhere in frame';
 
 // ---------- Phase 4.5 — cast resolution ----------
 // Resolve which cast members appear in a scene. Falls back to the legacy
@@ -351,12 +351,11 @@ const sceneCast = (project, scene = {}) => {
     const keys = Array.isArray(scene.characterKeys) ? scene.characterKeys : [];
     const byKey = new Map(chars.map(c => [c.key, c]));
     let tagged = keys.map(k => byKey.get(k)).filter(Boolean);
-    if (!tagged.length && chars.length) {
-        // No explicit tags — treat MAIN characters as present (safest default for single/two-hander reels).
-        tagged = chars.filter(c => c.role === 'MAIN').slice(0, 2);
-    }
-    // Legacy fallback: characterRefUrl with no cast array = one implicit MAIN manual face.
-    if (!tagged.length && project.characterRefUrl) {
+    // Phase 5A — NO blind MAIN fallback: when a cast list exists, ONLY explicitly
+    // tagged characters appear. Untagged scenes stay people-free instead of
+    // bleeding the protagonist into every frame.
+    // Legacy fallback: characterRefUrl ONLY when the project has no cast array at all.
+    if (!tagged.length && !chars.length && project.characterRefUrl) {
         tagged = [{ key: 'main', name: project.characterName || 'Main Character', role: 'MAIN', appearanceDesc: '', faceMode: 'MANUAL', refImageUrl: project.characterRefUrl }];
     }
     const manualFaces = tagged.filter(c => c.faceMode === 'MANUAL' && c.refImageUrl).slice(0, 2);
@@ -376,7 +375,11 @@ const buildVisualPrompt = (project, scene = {}) => {
         .join('; ');
     const character = anchors ? `characters — ${anchors}` : (b.characterName ? `featuring ${String(b.characterName).replace(/\s+/g, ' ').trim()}` : '');
     const setting = b.familySafeRomanticMode === false ? 'Indian premium setting' : 'warm Indian family-safe setting';
-    const core = `${subject}. ${style}, ${character}, ${setting}, cinematic lighting, shallow depth of field, 9:16 vertical reel frame`.replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
+    // Phase 5A — de-garble guardrail: never ask the image model for readable screens/UI.
+    const safeSubject = /phone|screen|app|qr|dashboard|interface|ui\b/i.test(subject)
+        ? `${subject} — shown as soft blurred background bokeh, over-the-shoulder natural reaction framing, screen contents unreadable`
+        : subject;
+    const core = `${safeSubject}. ${style}, ${character}, ${setting}, cinematic lighting, shallow depth of field, 9:16 vertical reel frame`.replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
     return `${core.slice(0, 520)}, ${IMAGE_STYLE_SUFFIX}`;
 };
 

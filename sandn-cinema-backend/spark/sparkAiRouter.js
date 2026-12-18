@@ -86,6 +86,7 @@ Platform audit notes: ${audit || 'none yet'}
 TASK: Create a MARKETING REEL concept for Snevio. Produce TWO distinct options:
 - Option A = "Studio B2B" angle (why photography studios should join Snevio)
 - Option B = "Guest B2C" angle (why event guests should download Snevio)
+- visualPrompt rule for EVERY scene: image-gen ready description — NEVER readable text, app screens, QR codes, dashboards or split-panel collages; if a phone appears, use soft blurred background/bokeh with over-the-shoulder natural reaction framing.
 
 Return STRICT JSON:
 {
@@ -123,7 +124,7 @@ ${bible.continuitySummary ? `- Continuity: ${bible.continuitySummary}` : ''}
 
 TASK: Turn this long story into a cinematic short-video scene queue.
 - Auto-split into 5–8 second scenes (aim 6-12 scenes)
-- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style), motionPrompt (10–18 words: realistic subject movement + subtle camera motion for image-to-video), characterKeys (array of character keys appearing in that scene, ordered by prominence)
+- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style — NEVER describe readable text, app screens, QR codes, dashboards or split-panel collages; if a phone appears use soft blurred background/bokeh with over-the-shoulder natural reaction framing), motionPrompt (10–18 words: realistic subject movement + subtle camera motion for image-to-video), characterKeys (array of character keys appearing in that scene, ordered by prominence)
 - ALSO auto-detect the CAST: return a top-level "characters" array — one entry per DISTINCT human character in the story: {key (short snake_case id like 'bride','father'), name, role ('MAIN' for protagonist(s), 'SUPPORTING' for others), appearanceDesc (ONE concise visual anchor line: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent across every scene they appear in)}.
 - Every scene's characterKeys MUST reference keys from your characters array. Scenes with no people get [].
 - If story has non-family-friendly romantic content, transform it into tasteful cinematic family-safe emotion per guardrails.

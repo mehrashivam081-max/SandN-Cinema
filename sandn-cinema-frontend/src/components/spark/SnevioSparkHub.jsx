@@ -6,6 +6,7 @@ import SparkLaunchKit from './SparkLaunchKit';
 import SparkSceneAssets from './SparkSceneAssets';
 import SparkTranslatorView from './SparkTranslatorView';
 import SparkToast, { sparkToast } from './SparkToast';
+import './sparkUi.css';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Autonomous AI Growth & Video Studio Hub
@@ -39,6 +40,9 @@ const SparkHub = ({ apiBase, getToken }) => {
     const [layoutMode, setLayoutMode] = useState(() => { try { return localStorage.getItem('spark_view_mode') || 'step'; } catch { return 'step'; } });
     const [step, setStep] = useState(0);
     const [exportBusy, setExportBusy] = useState(false);   // MP4 export running → locks project controls
+    // Phase 5A — single source of truth for the open project's active job.
+    const [activeJob, setActiveJob] = useState(null);      // { type, label, sceneIndex?, cancelFn? }
+    const jobActive = !!activeJob || renderBusy || exportBusy || !!busy || Object.values(genById).some(g => g?.active);
 
     const headers = useCallback(() => ({ Authorization: `Bearer ${getToken()}` }), [getToken]);
 
@@ -67,15 +71,20 @@ const SparkHub = ({ apiBase, getToken }) => {
     };
 
     useEffect(() => { loadProviders(); loadProjects(); }, []);
-    useEffect(() => { setStep(0); }, [selected?._id]);
+    useEffect(() => { setStep(0); setActiveJob(null); }, [selected?._id]); // Phase 5A — never leak a job banner across projects
 
     const setLayout = (m) => { setLayoutMode(m); try { localStorage.setItem('spark_view_mode', m); } catch { /* private mode */ } };
+
+    // Phase 5A — unified cancel: delegates to whichever job registered a cancelFn.
+    const cancelActiveJob = () => {
+        if (activeJob?.cancelFn) { try { activeJob.cancelFn(); } catch { /* noop */ } }
+        else sparkToast('This job cannot be cancelled mid-flight — it will finish shortly.', 'info');
+    };
 
     // Project-level tier switch — preserves all scenes/assets (atomic PUT).
     const switchProjectTier = async (t) => {
         if (!selected || t === selected.tier) return;
-        const anyJob = renderBusy || exportBusy || busy || Object.values(genById).some(g => g?.active);
-        if (anyJob) { sparkToast('⏳ Wait for the current job to finish before switching tier', 'error'); return; }
+        if (jobActive) { sparkToast('⏳ Wait for the current job to finish before switching tier', 'error'); return; }
         const updated = await updateProject(selected, { tier: t });
         if (updated) sparkToast(`Switched to ${t === 'PRO_PAID' ? '💎 Paid (Pro)' : '🌱 Free (Eco)'}`, 'success');
     };
@@ -291,7 +300,19 @@ const SparkHub = ({ apiBase, getToken }) => {
     const iconBtn = { padding: '3px 7px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#bbb', fontSize: '11px', lineHeight: 1 };
 
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div className="sparkScope" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {/* ===== Phase 5A: ONE unified sticky job bar — every view, every job ===== */}
+            {activeJob && (
+                <div style={{ position: 'sticky', top: '8px', zIndex: 10000, display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 16px', background: 'rgba(10,14,30,0.96)', border: '1px solid rgba(52,152,219,0.55)', borderRadius: '12px', backdropFilter: 'blur(6px)', boxShadow: '0 8px 30px rgba(0,0,0,0.5)' }}>
+                    <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate', flexShrink: 0 }} />
+                    <span style={{ color: '#cfe8ff', fontSize: '12.5px', fontWeight: 'bold', flex: 1 }}>⏳ {activeJob.label || 'Working…'}</span>
+                    <span style={{ color: '#7ec8ff', fontSize: '10px' }}>all controls locked</span>
+                    {activeJob.cancelFn && (
+                        <button onClick={cancelActiveJob} style={{ padding: '6px 14px', border: '1px solid rgba(255,107,107,0.55)', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,107,107,0.14)', color: '#ff9d9d', fontSize: '11.5px', fontWeight: 'bold' }}>✖ Cancel</button>
+                    )}
+                </div>
+            )}
+
             {/* ===== Header ===== */}
             <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '16px 20px', display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div>
@@ -400,7 +421,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                     ) : (
                                         <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#7ee2a8', background: 'rgba(126,226,168,0.1)', border: '1px solid rgba(126,226,168,0.3)', padding: '5px 12px', borderRadius: '20px' }}>🌱 Running on Free (Eco — ₹0)</span>
                                     )}
-                                    <button onClick={() => switchProjectTier(selected.tier === 'PRO_PAID' ? 'ECO_FREE' : 'PRO_PAID')} disabled={!!(renderBusy || exportBusy || busy || Object.values(genById).some(g => g?.active))} style={{ ...iconBtn, padding: '6px 12px', fontSize: '11px', fontWeight: 'bold', color: GOLD, opacity: (renderBusy || exportBusy || busy) ? 0.5 : 1 }} title="Switch engine tier — all scenes & assets are preserved">
+                                    <button onClick={() => switchProjectTier(selected.tier === 'PRO_PAID' ? 'ECO_FREE' : 'PRO_PAID')} disabled={jobActive} style={{ ...iconBtn, padding: '6px 12px', fontSize: '11px', fontWeight: 'bold', color: GOLD, opacity: jobActive ? 0.5 : 1 }} title="Switch engine tier — all scenes & assets are preserved">
                                         ⇄ {selected.tier === 'PRO_PAID' ? 'Switch to Eco' : 'Switch to Pro'}
                                     </button>
                                     <span style={{ fontSize: '10px', color: '#777' }}>Per-scene pills show which engine actually made each asset</span>
@@ -447,12 +468,13 @@ const SparkHub = ({ apiBase, getToken }) => {
                         const isTranslator = selected?.mode === 'VIDEO_TRANSLATOR';
                         const stepFocus = ['script', 'cast', 'scenes', 'export'][Math.min(step, 3)];
                         const showStep = (k) => layoutMode === 'all' || stepFocus === k;
-                        const sceneFocus = layoutMode === 'all' ? 'all' : stepFocus; // 'cast' | 'scenes' | 'export'
-                        const showSceneAssets = !isTranslator && (selected?.sceneQueue?.length > 0) && (layoutMode === 'all' || stepFocus !== 'script');
+                        // Keep SceneAssets mounted in EVERY step (focus='none' on step 1) so export polling + job lock never die.
+                        const showSceneAssets = !isTranslator && (selected?.sceneQueue?.length > 0);
+                        const sceneFocus = layoutMode === 'all' ? 'all' : (stepFocus === 'script' ? 'none' : stepFocus); // 'none'|'cast'|'scenes'|'export'|'all'
                         return (<>
                             {showStep('script') && (viewMode === 'simple' ? (
                                 isTranslator ? (
-                                    <SparkTranslatorView project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} tier={tier} />
+                                    <SparkTranslatorView project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} tier={tier} activeJob={activeJob} setActiveJob={setActiveJob} />
                                 ) : (
                                     <SparkSimpleView
                                         project={selected}
@@ -469,6 +491,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                         sparkBase={sparkBase}
                                         getToken={getToken}
                                         renderBusy={renderBusy || exportBusy}
+                                        actionsLocked={jobActive}
                                         onEditProject={openEdit}
                                     />
                                 )
@@ -482,6 +505,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                     sparkBase={sparkBase}
                                     getToken={getToken}
                                     renderBusy={renderBusy || exportBusy}
+                                    actionsLocked={jobActive}
                                     onUpdateQueue={saveSceneQueue}
                                     onEditProject={openEdit}
                                 />
@@ -489,7 +513,7 @@ const SparkHub = ({ apiBase, getToken }) => {
 
                             {/* ===== Scene assets — cast / scenes+voice / export focus ===== */}
                             {showSceneAssets && (
-                                <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} onExportBusy={setExportBusy} exportBusy={exportBusy} focus={sceneFocus} />
+                                <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} onExportBusy={setExportBusy} exportBusy={exportBusy} focus={sceneFocus} jobLocked={jobActive} activeJob={activeJob} setActiveJob={setActiveJob} />
                             )}
 
                             {/* ===== Launch Kit (step 4 / all-in-one) ===== */}

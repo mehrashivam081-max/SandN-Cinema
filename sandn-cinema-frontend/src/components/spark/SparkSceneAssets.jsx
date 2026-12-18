@@ -22,7 +22,7 @@ const blankScene = (n) => ({
     audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
 });
 
-const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange, onExportBusy, exportBusy = false, focus = 'all' }) => {
+const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange, onExportBusy, exportBusy = false, focus = 'all', jobLocked = false, activeJob = null, setActiveJob }) => {
     const [busy, setBusy] = useState({});
     const [message, setMessage] = useState('');
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
@@ -34,7 +34,6 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [lockPick, setLockPick] = useState(null);       // sceneIdx whose "lock face" picker is open
     const [animSet, setAnimSet] = useState({});           // sceneIdx -> true while AI video generating
     const [animateAllBusy, setAnimateAllBusy] = useState(false);
-    const [activeJob, setActiveJob] = useState(null);     // { type, label } — sticky banner + cancel
     const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
     const [moreOpen, setMoreOpen] = useState(null);       // sceneIdx with ⋯ dropdown open
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
@@ -56,7 +55,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
     const flash = (msg, isErr = false) => { setMessage(msg); setTimeout(() => setMessage(''), 5000); };
     const anyBusy = Object.keys(busy).length > 0 || !!exportBusy;
-    const locked = anyBusy || !!activeJob; // strict action lock while any job runs
+    const locked = anyBusy || !!jobLocked || !!activeJob; // Phase 5A — global lock: ANY job anywhere locks everything
 
     // focus='cast' | 'scenes' | 'export' | 'all' — step-by-step vs all-in-one layouts
     const showCast = focus === 'all' || focus === 'cast';
@@ -94,26 +93,26 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     };
 
     const doRenderAll = () => withBusy('all', 'all', async () => {
-        setActiveJob({ type: 'render-all', label: `Rendering scenes… (0/${scenes.length} done)` });
+        setActiveJob?.({ type: 'render-all', label: `Rendering scenes… (0/${scenes.length} done)`, cancelFn: cancelBatch });
         try {
             const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, { ...voiceOpts, forceImages: overwriteImages }, { headers: auth() });
             flash(res.data.message || 'Render all finished');
             sparkToast(res.data.cancelled ? '🛑 Render cancelled — finished scenes kept' : '🎞️ Render all finished', res.data.cancelled ? 'info' : 'success');
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Render all failed', true); }
-        finally { setActiveJob(null); }
+        finally { setActiveJob?.(null); }
     });
 
     // Audio-only batch re-render — never touches imageUrl/videoClipUrl.
     const renderVoicesAll = () => withBusy('voices', 'voices', async () => {
-        setActiveJob({ type: 'render-voices', label: 'Re-rendering all voiceovers…' });
+        setActiveJob?.({ type: 'render-voices', label: 'Re-rendering all voiceovers…', cancelFn: cancelBatch });
         try {
             const res = await axios.post(`${sparkBase}/projects/${project._id}/render-voices`, voiceOpts, { headers: auth() });
             flash(res.data.message || 'Voices refreshed');
             sparkToast(res.data.cancelled ? '🛑 Voice render cancelled' : '🔊 All voiceovers refreshed — images untouched', res.data.cancelled ? 'info' : 'success');
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Voice re-render failed', true); }
-        finally { setActiveJob(null); }
+        finally { setActiveJob?.(null); }
     });
 
     // 2–3s neural voice sample for the current picker settings.
@@ -350,18 +349,32 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         return `${missing ? missing[0].toUpperCase() + missing.slice(1) : 'Asset'} unavailable — Re-render, pick Brand Asset, or Upload`;
     };
 
+    // focus='none' keeps the export poll + global job lock alive while hidden (step 1).
+    if (focus === 'none') {
+        return (
+            <div style={{ display: 'none' }}>
+                <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} onExportBusy={onExportBusy} isTranslator={false} activeJob={activeJob} setActiveJob={setActiveJob} />
+            </div>
+        );
+    }
+
     // ---------- Phase 4.5B: engine origin pills (which tier/engine made each asset) ----------
     const visualPill = (s) => {
+        // Phase 5A — never show a stale engine pill on a scene with NO visual.
+        if (!s.imageUrl && !s.videoClipUrl) return { t: '⬜ No visual yet', c: '#888', cls: 'spark-pill-neutral' };
         const prov = String(s.providerUsed || '');
         if (s.videoClipUrl) {
-            return /fal/i.test(s.videoProviderUsed || '') ? { t: '💎 Pro · Fal Video', c: '#f5d97a' } : { t: '🎬 Custom Clip', c: '#9adcff' };
+            return /fal/i.test(s.videoProviderUsed || '') ? { t: '💎 Pro · Fal Video', c: '#f5d97a', cls: 'spark-pill-pro' } : { t: '🎬 Custom Clip', c: '#9adcff', cls: '' };
         }
-        if (prov === 'custom-upload') return { t: '📁 Manual Upload', c: '#9adcff' };
-        if (prov === 'brand-asset') return { t: '🗂️ Brand Asset', c: '#9adcff' };
-        if (/fal-kontext/i.test(prov)) return { t: '💎 Pro · Fal Kontext', c: '#f5d97a' };
-        if (s.visualTier === 'PRO_PAID') return { t: '💎 Pro · AI Image', c: '#f5d97a' };
-        return { t: '🌱 Eco · Cloudflare AI', c: '#7ee2a8' };
+        if (prov === 'custom-upload') return { t: '📁 Manual Upload', c: '#9adcff', cls: '' };
+        if (prov === 'brand-asset') return { t: '🗂️ Brand Asset', c: '#9adcff', cls: '' };
+        if (/fal-kontext/i.test(prov)) return { t: '💎 Pro · Fal Kontext', c: '#f5d97a', cls: 'spark-pill-pro' };
+        if (s.visualTier === 'PRO_PAID') return { t: '💎 Pro · AI Image', c: '#f5d97a', cls: 'spark-pill-pro' };
+        return { t: '🌱 Eco · Cloudflare AI', c: '#7ee2a8', cls: 'spark-pill-eco' };
     };
+    // Phase 5A — cast drift: visual rendered before the latest cast change.
+    const castDrift = (s) => (s.imageUrl || s.videoClipUrl) && (s.characterKeys || []).length > 0
+        && Number(s.syncedCastVersion || 0) < (Number(project?.castVersion) || 1);
     const voicePill = (s) => {
         const prov = String(s.audioProviderUsed || '');
         const tier = s.audioTier || (/openai|eleven/i.test(prov) ? 'PRO_PAID' : 'ECO_FREE');
@@ -378,17 +391,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     });
 
     return (
-        <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
-            {/* ===== Phase 4.5B: sticky active-job banner with real cancel ===== */}
-            {activeJob && (
-                <div style={{ position: 'sticky', top: '8px', zIndex: 50, display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', padding: '9px 14px', background: 'rgba(52,152,219,0.12)', border: '1px solid rgba(52,152,219,0.45)', borderRadius: '10px' }}>
-                    <span style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate', flexShrink: 0 }} />
-                    <span style={{ color: '#cfe8ff', fontSize: '12px', fontWeight: 'bold', flex: 1 }}>⏳ {activeJob.label}</span>
-                    <span style={{ color: '#7ec8ff', fontSize: '10px' }}>controls locked</span>
-                    <button onClick={cancelBatch} style={{ padding: '5px 12px', border: '1px solid rgba(255,107,107,0.5)', borderRadius: '7px', cursor: 'pointer', background: 'rgba(255,107,107,0.12)', color: '#ff9d9d', fontSize: '11px', fontWeight: 'bold' }}>✖ Cancel Remaining</button>
-                </div>
-            )}
-
+        <div className="spark-card" style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
             {/* ===== Scenes header (hidden in cast/export-focused step views) ===== */}
             {showScenes && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -488,7 +491,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     <input type="number" min="1" max="15" value={draft.durationSec} onChange={e => setDraft({ ...draft, durationSec: e.target.value })} style={{ ...inputStyle, width: '64px' }} title="Duration (sec)" />
                                     <input value={draft.onScreenText || ''} onChange={e => setDraft({ ...draft, onScreenText: e.target.value })} style={inputStyle} placeholder="On-screen text" />
                                 </div>
-                                <input value={draft.voiceover || ''} onChange={e => setDraft({ ...draft, voiceover: e.target.value })} style={inputStyle} placeholder="Voiceover" />
+                                <input value={draft.voiceover || ''} onChange={e => setDraft({ ...draft, voiceover: e.target.value })} className="spark-voiceover-text" style={inputStyle} placeholder="Voiceover (dialogue — spoken audio)" />
                                 <textarea value={draft.visualPrompt || ''} onChange={e => setDraft({ ...draft, visualPrompt: e.target.value })} style={{ ...inputStyle, minHeight: '56px', resize: 'vertical' }} placeholder="Visual prompt" />
                                 <input value={draft.motionPrompt || ''} onChange={e => setDraft({ ...draft, motionPrompt: e.target.value })} style={inputStyle} placeholder="Motion prompt (camera + action for AI video, 10-18 words)" />
                                 {castChars.length > 0 && (
@@ -532,9 +535,17 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#15151a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666', fontSize: '11px' }}>No visual yet</div>
                                 )}
                                 {/* Engine origin pills — which tier/engine produced each asset */}
-                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                                    <span style={pillStyle(visualPill(s).c)} title="Visual engine that created this scene's image/clip">{visualPill(s).t}</span>
-                                    {s.audioUrl && <span style={pillStyle(voicePill(s).c)} title="Voice engine + duration">{voicePill(s).t}</span>}
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                    <span className={visualPill(s).cls || ''} style={pillStyle(visualPill(s).c)} title="Visual engine that created this scene's image/clip">{visualPill(s).t}</span>
+                                    {s.audioUrl && <span className="spark-pill-voice" style={pillStyle(voicePill(s).c)} title="Voice engine + duration">{voicePill(s).t}</span>}
+                                    {castDrift(s) && (
+                                        <button onClick={() => renderScene(i)} disabled={locked} className="spark-cast-drift" title="Cast changed since this visual was rendered — click to re-render and sync faces" style={{ border: 'none', cursor: locked ? 'not-allowed' : 'pointer' }}>
+                                            🔄 Cast updated — Re-render to sync
+                                        </button>
+                                    )}
+                                    {/phone|screen|app|qr|dashboard|interface|\bui\b/i.test(s.visualPrompt || '') && (
+                                        <span className="spark-pill spark-pill-warn" title="This scene asks for screen/UI content — AI images garble text; a real clip renders cleaner">⚠ UI/Screen scene — Real 🎬 Clip recommended</span>
+                                    )}
                                 </div>
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {(s.errorMessage || s.videoErrorMessage) && (
@@ -645,12 +656,10 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                 </div>
             )}
 
-            {/* ===== Phase 3: MP4 Export Studio ===== */}
-            {showExport && (
-                <div style={{ marginTop: '16px' }}>
-                    <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} onExportBusy={onExportBusy} isTranslator={false} />
-                </div>
-            )}
+            {/* ===== Phase 3: MP4 Export Studio — always mounted (hidden in other steps) so the job poll + global lock survive step switches ===== */}
+            <div style={{ marginTop: showExport ? '16px' : 0, display: showExport ? 'block' : 'none' }}>
+                <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} onExportBusy={onExportBusy} isTranslator={false} activeJob={activeJob} setActiveJob={setActiveJob} />
+            </div>
 
             {/* ===== Phase 4.5: Pre-Render Cast Review modal ===== */}
             {castModal && (
