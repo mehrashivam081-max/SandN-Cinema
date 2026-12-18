@@ -45,7 +45,12 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
 
     // Report export activity upward so scene controls lock during FFmpeg render.
     useEffect(() => { onExportBusy?.(job?.status === 'RENDERING'); }, [job?.status, onExportBusy]);
-    useEffect(() => () => onExportBusy?.(false), [onExportBusy]);
+    // Phase 5C — never leak the global job lock if this panel unmounts mid-export.
+    useEffect(() => () => {
+        onExportBusy?.(false);
+        setActiveJob?.(prev => (prev?.type === 'export' ? null : prev));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     // Phase 5A — register the FFmpeg export in the hub's unified job bar (with real cancel).
     useEffect(() => {
@@ -255,4 +260,4 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
     );
 };
 
-export default SparkExportPanel;
+export default React.memo(SparkExportPanel);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import SparkMediaControls from './SparkMediaControls';
 
 // ==========================================
@@ -13,11 +13,23 @@ const BORDER = 'rgba(212,175,55,0.35)';
 const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sparkBase, getToken, renderBusy, onUpdateQueue, onEditProject, actionsLocked = false }) => {
     const [bible, setBible] = useState(null);
     const [queue, setQueue] = useState([]);
+    // Phase 5C — dirty guards: background project refreshes (renders finishing, polls)
+    // must never wipe unsaved Bible edits. Resync happens on project switch or after Save.
+    const bibleDirty = useRef(false);
 
     useEffect(() => {
+        bibleDirty.current = false;
         if (project?.projectBible) setBible({ ...project.projectBible });
         if (project?.sceneQueue) setQueue(project.sceneQueue.map(s => ({ ...s })));
-    }, [project?._id, project?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [project?._id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    useEffect(() => {
+        if (project?.projectBible && !bibleDirty.current) setBible({ ...project.projectBible });
+        if (project?.sceneQueue) setQueue(project.sceneQueue.map(s => ({ ...s })));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [project?.updatedAt]);
+
+    const editBible = (updater) => { bibleDirty.current = true; setBible(updater); };
 
     if (!project) {
         return (
@@ -72,7 +84,7 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                     <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🧠 Project Bible — persistent memory</h3>
                     <div style={{ display: 'flex', gap: '8px' }}>
                         {onEditProject && <button onClick={() => onEditProject(project)} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>✏️ Edit Project</button>}
-                        <button onClick={() => onSaveBible(project, bible)} disabled={busy === 'bible' || !bible} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
+                        <button onClick={async () => { await onSaveBible(project, bible); bibleDirty.current = false; }} disabled={busy === 'bible' || !bible} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
                             {busy === 'bible' ? 'Saving…' : '💾 Save Bible'}
                         </button>
                     </div>
@@ -94,41 +106,41 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                                     sparkBase={sparkBase}
                                     getToken={getToken}
                                     faceUrl={bible.characterFaceUrl}
-                                    onFaceUrl={(url) => setBible(prev => ({ ...prev, characterFaceUrl: url }))}
+                                    onFaceUrl={(url) => editBible(prev => ({ ...prev, characterFaceUrl: url }))}
                                     showVoice={false}
                                     compact
                                 />
                                 <label style={labelStyle}>CHARACTER NAME</label>
-                                <input style={inputStyle} value={bible.characterName || ''} onChange={e => setBible({ ...bible, characterName: e.target.value })} placeholder="e.g. Priya" />
+                                <input style={inputStyle} value={bible.characterName || ''} onChange={e => editBible({ ...bible, characterName: e.target.value })} placeholder="e.g. Priya" />
                                 <label style={labelStyle}>CHARACTER FACE URL (locks face across all scenes)</label>
-                                <input style={inputStyle} value={bible.characterFaceUrl || ''} onChange={e => setBible({ ...bible, characterFaceUrl: e.target.value })} placeholder="https://..." />
+                                <input style={inputStyle} value={bible.characterFaceUrl || ''} onChange={e => editBible({ ...bible, characterFaceUrl: e.target.value })} placeholder="https://..." />
                             </div>
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '10px' }}>
                             <div>
                                 <label style={labelStyle}>TARGET AUDIENCE</label>
-                                <input style={inputStyle} value={bible.targetAudience || ''} onChange={e => setBible({ ...bible, targetAudience: e.target.value })} />
+                                <input style={inputStyle} value={bible.targetAudience || ''} onChange={e => editBible({ ...bible, targetAudience: e.target.value })} />
                             </div>
                             <div>
                                 <label style={labelStyle}>LANGUAGE</label>
-                                <select style={inputStyle} value={bible.language || 'hinglish'} onChange={e => setBible({ ...bible, language: e.target.value })}>
+                                <select style={inputStyle} value={bible.language || 'hinglish'} onChange={e => editBible({ ...bible, language: e.target.value })}>
                                     <option value="hinglish">Hinglish</option><option value="hindi">Hindi</option><option value="english">English</option>
                                 </select>
                             </div>
                             <div>
                                 <label style={labelStyle}>TONE</label>
-                                <input style={inputStyle} value={bible.tone || ''} onChange={e => setBible({ ...bible, tone: e.target.value })} />
+                                <input style={inputStyle} value={bible.tone || ''} onChange={e => editBible({ ...bible, tone: e.target.value })} />
                             </div>
                             <div>
                                 <label style={labelStyle}>VISUAL STYLE</label>
-                                <input style={inputStyle} value={bible.visualStyle || ''} onChange={e => setBible({ ...bible, visualStyle: e.target.value })} />
+                                <input style={inputStyle} value={bible.visualStyle || ''} onChange={e => editBible({ ...bible, visualStyle: e.target.value })} />
                             </div>
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
                             <button
-                                onClick={() => setBible({ ...bible, familySafeRomanticMode: !bible.familySafeRomanticMode })}
+                                onClick={() => editBible({ ...bible, familySafeRomanticMode: !bible.familySafeRomanticMode })}
                                 style={{
                                     padding: '8px 16px', borderRadius: '20px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px', border: 'none',
                                     background: bible.familySafeRomanticMode ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : '#333',
@@ -141,7 +153,7 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                         </div>
 
                         <label style={labelStyle}>CONTINUITY SUMMARY (story memory across clips)</label>
-                        <textarea style={{ ...inputStyle, minHeight: '70px', resize: 'vertical' }} value={bible.continuitySummary || ''} onChange={e => setBible({ ...bible, continuitySummary: e.target.value })} placeholder="e.g. Scene 3 ended with them dancing at golden hour…" />
+                        <textarea style={{ ...inputStyle, minHeight: '70px', resize: 'vertical' }} value={bible.continuitySummary || ''} onChange={e => editBible({ ...bible, continuitySummary: e.target.value })} placeholder="e.g. Scene 3 ended with them dancing at golden hour…" />
                     </div>
                 )}
             </div>
@@ -169,4 +181,4 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
     );
 };
 
-export default SparkAdvancedView;
+export default React.memo(SparkAdvancedView);

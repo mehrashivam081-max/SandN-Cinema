@@ -87,4 +87,4 @@ const SparkVoicePicker = ({ value = {}, onChange, sparkBase, getToken, compact =
     );
 };
 
-export default SparkVoicePicker;
+export default React.memo(SparkVoicePicker);

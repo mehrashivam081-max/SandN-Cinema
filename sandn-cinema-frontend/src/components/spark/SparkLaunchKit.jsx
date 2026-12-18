@@ -90,4 +90,4 @@ const SparkLaunchKit = ({ options }) => {
     );
 };
 
-export default SparkLaunchKit;
+export default React.memo(SparkLaunchKit);

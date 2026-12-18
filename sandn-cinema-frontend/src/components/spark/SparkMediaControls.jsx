@@ -112,4 +112,4 @@ const SparkMediaControls = ({ sparkBase, getToken, faceUrl = '', onFaceUrl, onTr
     );
 };
 
-export default SparkMediaControls;
+export default React.memo(SparkMediaControls);

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { sparkToast } from './SparkToast';
 
@@ -14,7 +14,14 @@ const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 
 const SparkCastPanel = ({ project, sparkBase, getToken, onChanged, onConfirmCast, externalBusy = false }) => {
-    const chars = Array.isArray(project?.characters) ? project.characters : [];
+    // Phase 5C — local draft + debounced PUT: typing used to fire one PUT per keystroke.
+    const [localChars, setLocalChars] = useState(null);
+    const chars = localChars || (Array.isArray(project?.characters) ? project.characters : []);
+    const saveTimer = useRef(null);
+    const pendingSave = useRef(false);
+    useEffect(() => { setLocalChars(null); }, [project?._id]);
+    useEffect(() => { if (!pendingSave.current) setLocalChars(null); }, [project?.characters]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => () => clearTimeout(saveTimer.current), []);
     const scenes = project?.sceneQueue || [];
     const isPro = project?.tier === 'PRO_PAID';
     const [busyKey, setBusyKey] = useState('');   // 'detect' | 'add' | `${charKey}:face` | `${charKey}:reset` | 'brand:<key>'
@@ -65,7 +72,14 @@ const SparkCastPanel = ({ project, sparkBase, getToken, onChanged, onConfirmCast
 
     const updateChar = (idx, patch) => {
         const next = chars.map((c, i) => i === idx ? { ...c, ...patch } : c);
-        putCharacters(next);
+        setLocalChars(next);
+        pendingSave.current = true;
+        clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(async () => {
+            try { await putCharacters(next); }
+            catch { /* putCharacters toasts its own errors */ }
+            finally { pendingSave.current = false; }
+        }, 700);
     };
 
     const deleteChar = async (idx) => {
@@ -271,4 +285,4 @@ const SparkCastPanel = ({ project, sparkBase, getToken, onChanged, onConfirmCast
     );
 };
 
-export default SparkCastPanel;
+export default React.memo(SparkCastPanel);

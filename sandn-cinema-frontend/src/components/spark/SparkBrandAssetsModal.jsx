@@ -141,4 +141,4 @@ const SparkBrandAssetsModal = ({ project, sceneIndex, sparkBase, getToken, onClo
     );
 };
 
-export default SparkBrandAssetsModal;
+export default React.memo(SparkBrandAssetsModal);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import SparkLaunchKit from './SparkLaunchKit';
 import SparkVoicePicker from './SparkVoicePicker';
@@ -24,6 +24,13 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier, ac
     const [localTranslation, setLocalTranslation] = useState(null);
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
     const translation = localTranslation || project?.translation || {};
+
+    // Phase 5C — never bleed results/uploads/status across projects.
+    useEffect(() => {
+        setLocalTranslation(null); setFile(null); setMediaUrl(''); setStatus(''); setBusy(false);
+        setTargetLanguage(project?.inputMeta?.targetLanguage || 'hindi');
+        setVoiceOpts({ voice: '', rate: 0, pitch: 0 });
+    }, [project?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!project) {
         return <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '30px', textAlign: 'center', color: '#888' }}>Create a <b>AI Video Translator</b> project in Simple Mode first.</div>;
@@ -156,4 +163,4 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier, ac
     );
 };
 
-export default SparkTranslatorView;
+export default React.memo(SparkTranslatorView);

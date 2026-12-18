@@ -46,14 +46,14 @@ const SparkHub = ({ apiBase, getToken }) => {
 
     const headers = useCallback(() => ({ Authorization: `Bearer ${getToken()}` }), [getToken]);
 
-    const loadProviders = async () => {
+    const loadProviders = useCallback(async () => {
         try {
             const res = await axios.get(`${sparkBase}/providers/status`, { headers: headers() });
             if (res.data.success) setProviders(res.data.data);
         } catch (e) { /* status badges optional */ }
-    };
+    }, [sparkBase, headers]);
 
-    const loadProjects = async () => {
+    const loadProjects = useCallback(async () => {
         try {
             const res = await axios.get(`${sparkBase}/projects`, { headers: headers() });
             if (res.data.success) {
@@ -68,10 +68,10 @@ const SparkHub = ({ apiBase, getToken }) => {
                 });
             }
         } catch (e) { sparkToast(e.response?.data?.message || 'Failed to load Spark projects', 'error'); }
-    };
+    }, [sparkBase, headers]);
 
-    useEffect(() => { loadProviders(); loadProjects(); }, []);
-    useEffect(() => { setStep(0); setActiveJob(null); }, [selected?._id]); // Phase 5A — never leak a job banner across projects
+    useEffect(() => { loadProviders(); loadProjects(); }, [loadProviders, loadProjects]);
+    useEffect(() => { setStep(0); setActiveJob(null); setBusy(''); }, [selected?._id]); // Phase 5A — never leak a job banner/busy flag across projects
 
     const setLayout = (m) => { setLayoutMode(m); try { localStorage.setItem('spark_view_mode', m); } catch { /* private mode */ } };
 
@@ -96,7 +96,7 @@ const SparkHub = ({ apiBase, getToken }) => {
     const setGenStage = (id, stage) => setGenById(prev => prev[id] ? { ...prev, [id]: { ...prev[id], stage } } : prev);
 
     // ---------- Actions ----------
-    const createProject = async (payload) => {
+    const createProject = useCallback(async (payload) => {
         setBusy('create');
         try {
             const res = await axios.post(`${sparkBase}/projects`, { ...payload, tier }, { headers: headers() });
@@ -109,12 +109,12 @@ const SparkHub = ({ apiBase, getToken }) => {
             }
             sparkToast(res.data.message || 'Create failed', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Create failed', 'error'); }
-        setBusy('');
+        finally { setBusy(''); } // 🔥 FIX: success path used to return early — busy stayed 'create' forever, locking Generate with AI
         return null;
-    };
+    }, [sparkBase, tier, headers, loadProjects]);
 
     // Per-project generation with AbortController — only THIS project shows loading.
-    const generate = async (project) => {
+    const generate = useCallback(async (project) => {
         const id = project._id;
         if (genById[id]?.active) return;
         const ctrl = new AbortController();
@@ -140,13 +140,13 @@ const SparkHub = ({ apiBase, getToken }) => {
             delete aborters.current[id];
             setGenById(prev => { const n = { ...prev }; delete n[id]; return n; });
         }
-    };
+    }, [sparkBase, headers, loadProjects]);
 
-    const cancelGenerate = (project) => {
+    const cancelGenerate = useCallback((project) => {
         aborters.current[project._id]?.abort();
-    };
+    }, []);
 
-    const approve = async (project, approvedOptionId, editedOptions, editedQueue, continuitySummary) => {
+    const approve = useCallback(async (project, approvedOptionId, editedOptions, editedQueue, continuitySummary) => {
         setBusy('approve');
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/approve`, {
@@ -166,20 +166,20 @@ const SparkHub = ({ apiBase, getToken }) => {
         } finally {
             setBusy('');
         }
-    };
+    }, [sparkBase, headers, loadProjects]);
 
-    const saveBible = async (project, bible) => {
+    const saveBible = useCallback(async (project, bible) => {
         setBusy('bible');
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/bible`, { projectBible: bible }, { headers: headers() });
             if (res.data.success) { sparkToast('🧠 Project Bible saved', 'success'); setSelected(res.data.data); await loadProjects(); }
             else sparkToast(res.data.message || 'Save failed', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Save failed', 'error'); }
-        setBusy('');
-    };
+        finally { setBusy(''); }
+    }, [sparkBase, headers, loadProjects]);
 
     // Atomic project patch (title/brief/language/tier/bible/sceneQueue) — used by edit modal + scene queue ops.
-    const updateProject = async (project, body) => {
+    const updateProject = useCallback(async (project, body) => {
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}`, body, { headers: headers() });
             if (res.data?.success) {
@@ -202,20 +202,20 @@ const SparkHub = ({ apiBase, getToken }) => {
             sparkToast(e.response?.data?.message || 'Update failed', 'error');
             return null;
         }
-    };
+    }, [sparkBase, headers, loadProjects]);
 
-    const saveSceneQueue = (project, queue) => updateProject(project, { sceneQueue: queue });
+    const saveSceneQueue = useCallback((project, queue) => updateProject(project, { sceneQueue: queue }), [updateProject]);
 
-    const setStatus = async (project, status) => {
+    const setStatus = useCallback(async (project, status) => {
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/status`, { status }, { headers: headers() });
             if (res.data.success) { sparkToast(`Project ${status.toLowerCase()}`, 'success'); await loadProjects(); if (status !== 'ACTIVE') setSelected(null); }
             else sparkToast(res.data.message || 'Status update failed', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Status update failed', 'error'); }
-    };
+    }, [sparkBase, headers, loadProjects]);
 
     // ---------- Project management: edit / duplicate / delete ----------
-    const openEdit = (project, e) => {
+    const openEdit = useCallback((project, e) => {
         e?.stopPropagation?.();
         setEditForm({
             title: project.title || '',
@@ -224,7 +224,9 @@ const SparkHub = ({ apiBase, getToken }) => {
             tier: project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE'
         });
         setModal({ type: 'edit', project });
-    };
+    }, []);
+
+    const handleNewProject = useCallback(() => setSelected(null), []);
 
     const saveEdit = async () => {
         if (!editForm || !modal?.project) return;
@@ -303,7 +305,7 @@ const SparkHub = ({ apiBase, getToken }) => {
         <div className="sparkScope" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* ===== Phase 5A: ONE unified sticky job bar — every view, every job ===== */}
             {activeJob && (
-                <div style={{ position: 'sticky', top: '8px', zIndex: 10000, display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 16px', background: 'rgba(10,14,30,0.96)', border: '1px solid rgba(52,152,219,0.55)', borderRadius: '12px', backdropFilter: 'blur(6px)', boxShadow: '0 8px 30px rgba(0,0,0,0.5)' }}>
+                <div style={{ position: 'sticky', top: '8px', zIndex: 10000, display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 16px', background: 'rgba(10,14,30,0.98)', border: '1px solid rgba(52,152,219,0.55)', borderRadius: '12px', boxShadow: '0 8px 30px rgba(0,0,0,0.5)' }}>
                     <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate', flexShrink: 0 }} />
                     <span style={{ color: '#cfe8ff', fontSize: '12.5px', fontWeight: 'bold', flex: 1 }}>⏳ {activeJob.label || 'Working…'}</span>
                     <span style={{ color: '#7ec8ff', fontSize: '10px' }}>all controls locked</span>
@@ -468,9 +470,26 @@ const SparkHub = ({ apiBase, getToken }) => {
                         const isTranslator = selected?.mode === 'VIDEO_TRANSLATOR';
                         const stepFocus = ['script', 'cast', 'scenes', 'export'][Math.min(step, 3)];
                         const showStep = (k) => layoutMode === 'all' || stepFocus === k;
-                        // Keep SceneAssets mounted in EVERY step (focus='none' on step 1) so export polling + job lock never die.
-                        const showSceneAssets = !isTranslator && (selected?.sceneQueue?.length > 0);
+                        const scenes = selected?.sceneQueue || [];
+                        const hasScenes = scenes.length > 0;
+                        const animating = scenes.some(s => s.videoStatus === 'GENERATING');
+                        const exportPolling = selected?.exportJob?.status === 'RENDERING';
+                        // Phase 5C perf: keep SceneAssets mounted on step 1 ONLY while a job/poll needs it alive.
+                        const keepAlive = !!(activeJob || renderBusy || exportBusy || exportPolling || animating);
+                        const showSceneAssets = !isTranslator && hasScenes &&
+                            (layoutMode === 'all' || stepFocus !== 'script' || keepAlive);
                         const sceneFocus = layoutMode === 'all' ? 'all' : (stepFocus === 'script' ? 'none' : stepFocus); // 'none'|'cast'|'scenes'|'export'|'all'
+                        // Phase 5C: clean helper card instead of a blank area on steps 2-4 before a script exists.
+                        const emptyStepCard = !isTranslator && layoutMode === 'step' && stepFocus !== 'script' && !hasScenes && selected ? (
+                            <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '40px 24px', textAlign: 'center' }}>
+                                <div style={{ fontSize: '34px', marginBottom: '10px' }}>🎬</div>
+                                <div style={{ color: '#fff', fontSize: '15px', fontWeight: 'bold', marginBottom: '6px' }}>Nothing here yet</div>
+                                <p style={{ color: '#999', fontSize: '12.5px', lineHeight: 1.6, maxWidth: '440px', margin: '0 auto 16px' }}>
+                                    Generate and approve a script in <b style={{ color: GOLD }}>Step 1</b> first — Cast, Scenes &amp; Voice, and Export will unlock here automatically.
+                                </p>
+                                <button onClick={() => setStep(0)} style={{ padding: '10px 22px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12.5px' }}>← Go to Step 1: Script &amp; Brief</button>
+                            </div>
+                        ) : null;
                         return (<>
                             {showStep('script') && (viewMode === 'simple' ? (
                                 isTranslator ? (
@@ -487,7 +506,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                         onGenerate={generate}
                                         onApprove={approve}
                                         onStatus={setStatus}
-                                        onNewProject={() => setSelected(null)}
+                                        onNewProject={handleNewProject}
                                         sparkBase={sparkBase}
                                         getToken={getToken}
                                         renderBusy={renderBusy || exportBusy}
@@ -510,6 +529,8 @@ const SparkHub = ({ apiBase, getToken }) => {
                                     onEditProject={openEdit}
                                 />
                             ))}
+
+                            {emptyStepCard}
 
                             {/* ===== Scene assets — cast / scenes+voice / export focus ===== */}
                             {showSceneAssets && (

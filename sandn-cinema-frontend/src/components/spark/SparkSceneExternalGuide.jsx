@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -27,6 +27,9 @@ const SparkSceneExternalGuide = ({ scene, sceneIndex, blueprint, sparkBase, getT
     const [confirmed, setConfirmed] = useState(false);
     const imgRef = useRef(null);
     const clipRef = useRef(null);
+
+    // Reset the "asset linked" banner when this scene's assets actually change.
+    useEffect(() => { setConfirmed(false); }, [scene?.imageUrl, scene?.videoClipUrl]);
 
     if (!scene) return null;
     const bp = blueprint || {};
@@ -211,4 +214,4 @@ const miniBtn = {
     background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '9.5px', fontWeight: 'bold', cursor: 'pointer'
 };
 
-export default SparkSceneExternalGuide;
+export default React.memo(SparkSceneExternalGuide);

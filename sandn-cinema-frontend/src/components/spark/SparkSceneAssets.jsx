@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import SparkVoicePicker from './SparkVoicePicker';
 import SparkBrandAssetsModal from './SparkBrandAssetsModal';
@@ -53,7 +53,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const isPro = project?.tier === 'PRO_PAID';
     const castChars = Array.isArray(project?.characters) ? project.characters : [];
     const charByKey = Object.fromEntries(castChars.map(c => [c.key, c]));
-    if (!scenes.length) return null;
+    // NOTE: `if (!scenes.length) return null` must stay BELOW all hooks (Phase 5C hooks-order fix).
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
     const flash = (msg, isErr = false) => { setMessage(msg); setTimeout(() => setMessage(''), 5000); };
@@ -245,7 +245,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         } catch (e) { sparkToast(e.response?.data?.message || 'Animate all failed', 'error'); }
     };
 
-    // Phase 5B — fetch computed scene blueprints (₹0, deterministic) once per project refresh.
+    // Phase 5B — fetch computed scene blueprints (₹0, deterministic).
+    // Phase 5C — keyed on a content signature so render-all asset polls don't fire a GET per scene.
+    const bpSig = scenes.map(s => `${s.visualPrompt}|${s.motionPrompt}|${s.voiceover}|${(s.characterKeys || []).join(',')}`).join('~');
     useEffect(() => {
         if (!project?._id || !scenes.length) { setBlueprints([]); return; }
         let alive = true;
@@ -254,7 +256,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             .catch(() => {});
         return () => { alive = false; }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [project?._id, project?.updatedAt, scenes.length]);
+    }, [project?._id, project?.castVersion, bpSig, scenes.length]);
 
     // Poll project while any animation is in flight; settle statuses as they land.
     useEffect(() => {
@@ -364,6 +366,14 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         const missing = [!s.imageUrl && !s.videoClipUrl && 'image', !s.audioUrl && 'audio'].filter(Boolean).join(' & ');
         return `${missing ? missing[0].toUpperCase() + missing.slice(1) : 'Asset'} unavailable — Re-render, pick Brand Asset, or Upload`;
     };
+
+    // Phase 5C — stable callbacks so memoized children don't re-render on unrelated state.
+    const uploadExternalImage = useCallback((idx, file) => uploadSceneImage(idx, file, true), [project?._id, sparkBase, getToken]); // eslint-disable-line react-hooks/exhaustive-deps
+    const uploadExternalClip = useCallback((idx, file) => uploadSceneClip(idx, file, true), [project?._id, sparkBase, getToken]); // eslint-disable-line react-hooks/exhaustive-deps
+    const confirmCastAndRender = useCallback(async () => { setCastModal(false); doRenderAll(); }, [project?._id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Empty queue → render nothing (guard placed after ALL hooks to avoid hook-count crashes).
+    if (!scenes.length) return null;
 
     // focus='none' keeps the export poll + global job lock alive while hidden (step 1).
     if (focus === 'none') {
@@ -571,6 +581,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
                                 {/* ===== Phase 5B: per-scene 3rd-party guide (tool rec + 4-part workflow) ===== */}
                                 <SparkSceneExternalGuide
+                                    key={`${i}-${s.sceneNumber ?? i}`}
                                     scene={s}
                                     sceneIndex={i}
                                     blueprint={blueprints[i]}
@@ -578,8 +589,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     getToken={getToken}
                                     locked={locked}
                                     onChanged={onChanged}
-                                    onUploadExternalImage={(idx, file) => uploadSceneImage(idx, file, true)}
-                                    onUploadExternalClip={(idx, file) => uploadSceneClip(idx, file, true)}
+                                    onUploadExternalImage={uploadExternalImage}
+                                    onUploadExternalClip={uploadExternalClip}
                                 />
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {(s.errorMessage || s.videoErrorMessage) && (
@@ -711,7 +722,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                             sparkBase={sparkBase}
                             getToken={getToken}
                             onChanged={onChanged}
-                            onConfirmCast={async () => { setCastModal(false); doRenderAll(); }}
+                            onConfirmCast={confirmCastAndRender}
                         />
                     </div>
                 </div>
@@ -732,4 +743,4 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     );
 };
 
-export default SparkSceneAssets;
+export default React.memo(SparkSceneAssets);

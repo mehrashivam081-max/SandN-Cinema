@@ -43,6 +43,7 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
     useEffect(() => {
         setEdited({});
         setEditingId(null);
+        setShowCreate(null); // Phase 5C — sidebar project click must never stack the create form over the project panel
     }, [project?._id]);
 
     const openCreate = (mode) => {
@@ -55,6 +56,7 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
     };
 
     const submitCreate = async () => {
+        if (busy === 'create') return; // double-submit guard
         const payload = {
             title: form.title,
             mode: showCreate,
@@ -304,4 +306,4 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
     );
 };
 
-export default SparkSimpleView;
+export default React.memo(SparkSimpleView);

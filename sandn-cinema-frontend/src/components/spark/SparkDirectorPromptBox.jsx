@@ -21,22 +21,39 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
     const [job, setJob] = useState(null);  // cinemaVideoJob snapshot
     const [blueprints, setBlueprints] = useState([]);
     const pollRef = useRef(null);
+    const promptDirty = useRef(false); // unsaved textarea edits — never wiped by background refreshes
     const isPro = project?.tier === 'PRO_PAID';
 
-    // Sync local state whenever the project doc changes.
+    // Sync local state ONLY when the underlying saved values actually change (primitive deps —
+    // object identities churn on every project refresh and used to wipe in-progress edits).
     useEffect(() => {
         setCfg({
             durationSec: Number(project?.cinemaConfig?.durationSec) || 15,
             filmLook: project?.cinemaConfig?.filmLook || '35mm Film',
             languageAccent: project?.cinemaConfig?.languageAccent || 'Hinglish (Indian)'
         });
-        setPrompt(project?.masterDirectorPrompt || '');
+        if (!promptDirty.current) setPrompt(project?.masterDirectorPrompt || '');
         setJob(project?.cinemaVideoJob || null);
-    }, [project?._id, project?.masterDirectorPrompt, project?.cinemaConfig, project?.cinemaVideoJob]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+        project?._id,
+        project?.masterDirectorPrompt,
+        project?.cinemaConfig?.durationSec,
+        project?.cinemaConfig?.filmLook,
+        project?.cinemaConfig?.languageAccent,
+        project?.cinemaVideoJob?.status,
+        project?.cinemaVideoJob?.videoUrl,
+        project?.cinemaVideoJob?.errorMessage,
+        project?.cinemaVideoJob?.updatedAt
+    ]);
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
 
-    // Fetch computed scene blueprints for the production pack (₹0 GET).
+    // Blueprint inputs signature — refetch only when prompts/cast actually change,
+    // NOT on every asset poll during render-all (kills the GET storm).
+    const bpSig = (project?.sceneQueue || [])
+        .map(s => `${s.visualPrompt}|${s.motionPrompt}|${s.voiceover}|${(s.characterKeys || []).join(',')}`)
+        .join('~');
     useEffect(() => {
         if (!project?._id) return;
         let alive = true;
@@ -45,7 +62,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
             .catch(() => {});
         return () => { alive = false; }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [project?._id, project?.updatedAt]);
+    }, [project?._id, project?.castVersion, bpSig]);
 
     const castDrift = Number(project?.directorPromptCastVersion || 0) > 0
         && Number(project?.directorPromptCastVersion || 0) < (Number(project?.castVersion) || 1);
@@ -61,7 +78,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
                 if (j) setJob(j);
                 if (j && j.status !== 'RENDERING') {
                     clearInterval(pollRef.current);
-                    setActiveJob?.(null);
+                    setActiveJob?.(prev => (prev?.type === 'cinema' ? null : prev));
                     if (j.status === 'READY') sparkToast('🎬 Cinema video ready!', 'success');
                     else sparkToast(`Cinema render failed — ${j.errorMessage || 'unknown'}`, 'error');
                     await onChanged?.();
@@ -71,6 +88,13 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
         return () => clearInterval(pollRef.current);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [project?._id, project?.cinemaVideoJob?.status]);
+
+    // Phase 5C — never leak the cinema job lock if this panel unmounts mid-render.
+    useEffect(() => () => {
+        clearInterval(pollRef.current);
+        setActiveJob?.(prev => (prev?.type === 'cinema' ? null : prev));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const saveConfig = async (next) => {
         setCfg(next);
@@ -86,6 +110,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
             const res = await axios.post(`${sparkBase}/projects/${project._id}/director-prompt`, { cinemaConfig: cfg }, { headers: auth() });
             if (res.data.success) {
                 setPrompt(res.data.data?.masterDirectorPrompt || '');
+                promptDirty.current = false;
                 sparkToast('✨ Director prompt crafted (Free)', 'success');
                 await onChanged?.();
             } else sparkToast(res.data.message || 'Craft failed', 'error');
@@ -97,7 +122,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
         setBusy('save');
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/director-prompt`, { masterDirectorPrompt: prompt, cinemaConfig: cfg }, { headers: auth() });
-            if (res.data.success) { sparkToast('💾 Director prompt saved', 'success'); await onChanged?.(); }
+            if (res.data.success) { sparkToast('💾 Director prompt saved', 'success'); promptDirty.current = false; await onChanged?.(); }
             else sparkToast(res.data.message || 'Save failed', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Save failed', 'error'); }
         finally { setBusy(''); }
@@ -182,7 +207,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
             {/* Editable master prompt */}
             <textarea
                 value={prompt}
-                onChange={e => setPrompt(e.target.value)}
+                onChange={e => { promptDirty.current = true; setPrompt(e.target.value); }}
                 disabled={locked}
                 placeholder='Click "✨ Craft / Refresh Prompt" to generate a cinema-grade director prompt…'
                 style={{ width: '100%', minHeight: '110px', resize: 'vertical', padding: '10px 12px', borderRadius: '9px', border: '1px solid rgba(212,175,55,0.3)', background: '#0B0B0E', color: '#f0e6c8', fontSize: '11.5px', lineHeight: 1.55, boxSizing: 'border-box', fontFamily: 'inherit' }}
@@ -222,4 +247,4 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
     );
 };
 
-export default SparkDirectorPromptBox;
+export default React.memo(SparkDirectorPromptBox);

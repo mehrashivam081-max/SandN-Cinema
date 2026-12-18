@@ -5,11 +5,10 @@
    ========================================== */
 
 .sparkScope button {
-    transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
 }
 .sparkScope button:not(:disabled):not([disabled]):hover {
     transform: translateY(-1px);
-    box-shadow: 0 4px 14px rgba(212, 175, 55, 0.18);
     border-color: rgba(212, 175, 55, 0.65) !important;
     filter: brightness(1.12);
 }
@@ -99,7 +98,7 @@
     border: 1px solid rgba(255, 255, 255, 0.12);
     background: rgba(255, 255, 255, 0.03);
     color: #999; font-size: 10.5px; font-weight: bold;
-    cursor: pointer; transition: all 0.12s ease;
+    cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
 .spark-guide-step:hover { border-color: rgba(212, 175, 55, 0.5); color: #ddd; }
 .spark-guide-step.spark-guide-active {
@@ -115,7 +114,7 @@
     font-size: 10.5px; font-weight: bold; cursor: help;
     border: 1px solid rgba(255, 255, 255, 0.15);
     background: rgba(255, 255, 255, 0.05); color: #ccc;
-    transition: all 0.12s ease;
+    transition: transform 0.14s ease, filter 0.14s ease;
 }
 .spark-tool-pill:hover { transform: translateY(-1px); filter: brightness(1.15); }
 .spark-tool-pill.spark-hl-eco    { color: #7ee2a8; border-color: rgba(126, 226, 168, 0.4); background: rgba(126, 226, 168, 0.09); }
