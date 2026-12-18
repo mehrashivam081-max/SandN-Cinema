@@ -22,7 +22,7 @@ const blankScene = (n) => ({
     audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
 });
 
-const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange }) => {
+const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange, onExportBusy, exportBusy = false, focus = 'all' }) => {
     const [busy, setBusy] = useState({});
     const [message, setMessage] = useState('');
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
@@ -34,6 +34,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [lockPick, setLockPick] = useState(null);       // sceneIdx whose "lock face" picker is open
     const [animSet, setAnimSet] = useState({});           // sceneIdx -> true while AI video generating
     const [animateAllBusy, setAnimateAllBusy] = useState(false);
+    const [activeJob, setActiveJob] = useState(null);     // { type, label } — sticky banner + cancel
+    const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
+    const [moreOpen, setMoreOpen] = useState(null);       // sceneIdx with ⋯ dropdown open
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
     const [editingIdx, setEditingIdx] = useState(null);
     const [draft, setDraft] = useState(null);
@@ -52,7 +55,13 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
     const flash = (msg, isErr = false) => { setMessage(msg); setTimeout(() => setMessage(''), 5000); };
-    const anyBusy = Object.keys(busy).length > 0;
+    const anyBusy = Object.keys(busy).length > 0 || !!exportBusy;
+    const locked = anyBusy || !!activeJob; // strict action lock while any job runs
+
+    // focus='cast' | 'scenes' | 'export' | 'all' — step-by-step vs all-in-one layouts
+    const showCast = focus === 'all' || focus === 'cast';
+    const showScenes = focus === 'all' || focus === 'scenes';
+    const showExport = focus === 'all' || focus === 'export';
 
     // ---------- busy wrapper (reports render activity to hub) ----------
     const withBusy = async (key, value, fn) => {
@@ -76,14 +85,48 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         } catch (e) { flash(e.response?.data?.message || 'Scene render failed', true); }
     });
 
+    // Real batch cancel — backend stops the loop after the current scene.
+    const cancelBatch = async () => {
+        try {
+            await axios.post(`${sparkBase}/projects/${project._id}/render-cancel`, {}, { headers: auth() });
+            sparkToast('🛑 Cancel sent — finishing current scene, rest preserved', 'info');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Cancel failed', 'error'); }
+    };
+
     const doRenderAll = () => withBusy('all', 'all', async () => {
+        setActiveJob({ type: 'render-all', label: `Rendering scenes… (0/${scenes.length} done)` });
         try {
             const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, { ...voiceOpts, forceImages: overwriteImages }, { headers: auth() });
             flash(res.data.message || 'Render all finished');
-            sparkToast('🎞️ Render all finished', 'success');
+            sparkToast(res.data.cancelled ? '🛑 Render cancelled — finished scenes kept' : '🎞️ Render all finished', res.data.cancelled ? 'info' : 'success');
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Render all failed', true); }
+        finally { setActiveJob(null); }
     });
+
+    // Audio-only batch re-render — never touches imageUrl/videoClipUrl.
+    const renderVoicesAll = () => withBusy('voices', 'voices', async () => {
+        setActiveJob({ type: 'render-voices', label: 'Re-rendering all voiceovers…' });
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/render-voices`, voiceOpts, { headers: auth() });
+            flash(res.data.message || 'Voices refreshed');
+            sparkToast(res.data.cancelled ? '🛑 Voice render cancelled' : '🔊 All voiceovers refreshed — images untouched', res.data.cancelled ? 'info' : 'success');
+            await onChanged?.();
+        } catch (e) { flash(e.response?.data?.message || 'Voice re-render failed', true); }
+        finally { setActiveJob(null); }
+    });
+
+    // 2–3s neural voice sample for the current picker settings.
+    const previewVoice = async () => {
+        setVoicePreviewBusy(true);
+        try {
+            const res = await axios.post(`${sparkBase}/voice-preview`, { ...voiceOpts, language: project?.projectBible?.language || 'hinglish' }, { headers: auth() });
+            const url = res.data?.data?.url;
+            if (url) { const a = new Audio(url); a.play().catch(() => {}); sparkToast(`🔊 Preview: ${res.data.data.voice || voiceOpts.voice || 'default voice'}`, 'success'); }
+            else sparkToast('Voice preview unavailable', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Voice preview failed', 'error'); }
+        finally { setVoicePreviewBusy(false); }
+    };
 
     // Phase 4.5 — pre-render cast check: first bulk render opens the cast review modal.
     const renderAll = () => {
@@ -307,46 +350,111 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         return `${missing ? missing[0].toUpperCase() + missing.slice(1) : 'Asset'} unavailable — Re-render, pick Brand Asset, or Upload`;
     };
 
+    // ---------- Phase 4.5B: engine origin pills (which tier/engine made each asset) ----------
+    const visualPill = (s) => {
+        const prov = String(s.providerUsed || '');
+        if (s.videoClipUrl) {
+            return /fal/i.test(s.videoProviderUsed || '') ? { t: '💎 Pro · Fal Video', c: '#f5d97a' } : { t: '🎬 Custom Clip', c: '#9adcff' };
+        }
+        if (prov === 'custom-upload') return { t: '📁 Manual Upload', c: '#9adcff' };
+        if (prov === 'brand-asset') return { t: '🗂️ Brand Asset', c: '#9adcff' };
+        if (/fal-kontext/i.test(prov)) return { t: '💎 Pro · Fal Kontext', c: '#f5d97a' };
+        if (s.visualTier === 'PRO_PAID') return { t: '💎 Pro · AI Image', c: '#f5d97a' };
+        return { t: '🌱 Eco · Cloudflare AI', c: '#7ee2a8' };
+    };
+    const voicePill = (s) => {
+        const prov = String(s.audioProviderUsed || '');
+        const tier = s.audioTier || (/openai|eleven/i.test(prov) ? 'PRO_PAID' : 'ECO_FREE');
+        const engine = /openai/i.test(prov) ? 'OpenAI TTS' : (/edge|neural/i.test(prov) ? 'Edge Neural' : (prov || 'Edge Neural'));
+        const dur = s.audioDurationSec ? ` · ⏱️ ${Math.round(s.audioDurationSec)}s` : '';
+        return tier === 'PRO_PAID' ? { t: `💎 Pro · ${engine}${dur}`, c: '#f5d97a' } : { t: `🌱 Eco · ${engine}${dur}`, c: '#7ee2a8' };
+    };
+    const pillStyle = (c) => ({ fontSize: '9px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', color: c, border: '1px solid rgba(255,255,255,0.12)', whiteSpace: 'nowrap' });
+
+    // Highlight "Re-render All Voices" when picker settings drifted from rendered audio.
+    const voicesStale = scenes.some(s => {
+        if (!s.audioUrl) return !!(s.voiceover || s.onScreenText);
+        return (s.voice && voiceOpts.voice && s.voice !== voiceOpts.voice) || (voiceOpts.voice && !s.voice);
+    });
+
     return (
         <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px 20px' }}>
+            {/* ===== Phase 4.5B: sticky active-job banner with real cancel ===== */}
+            {activeJob && (
+                <div style={{ position: 'sticky', top: '8px', zIndex: 50, display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', padding: '9px 14px', background: 'rgba(52,152,219,0.12)', border: '1px solid rgba(52,152,219,0.45)', borderRadius: '10px' }}>
+                    <span style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate', flexShrink: 0 }} />
+                    <span style={{ color: '#cfe8ff', fontSize: '12px', fontWeight: 'bold', flex: 1 }}>⏳ {activeJob.label}</span>
+                    <span style={{ color: '#7ec8ff', fontSize: '10px' }}>controls locked</span>
+                    <button onClick={cancelBatch} style={{ padding: '5px 12px', border: '1px solid rgba(255,107,107,0.5)', borderRadius: '7px', cursor: 'pointer', background: 'rgba(255,107,107,0.12)', color: '#ff9d9d', fontSize: '11px', fontWeight: 'bold' }}>✖ Cancel Remaining</button>
+                </div>
+            )}
+
+            {/* ===== Scenes header (hidden in cast/export-focused step views) ===== */}
+            {showScenes && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
                     <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🎞️ Scene Assets — {readyCount}/{scenes.length} ready</h3>
                     <p style={{ color: '#888', fontSize: '11px', margin: '4px 0 0' }}>9:16 keyframes + MP3 voiceovers • HF FLUX → Gemini → Pollinations • Edge Neural voices.</p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <button onClick={openPreview} disabled={!playableIdx.length} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: playableIdx.length ? 'pointer' : 'not-allowed', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: playableIdx.length ? 1 : 0.5 }}>
+                    <button onClick={openPreview} disabled={!playableIdx.length || locked} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: playableIdx.length && !locked ? 'pointer' : 'not-allowed', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: (playableIdx.length && !locked) ? 1 : 0.5 }}>
                         ▶ Preview Storyboard
                     </button>
-                    <button onClick={() => setBrandModal('library')} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'rgba(255,255,255,0.04)', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>🗂️ Brand Library</button>
-                    <button onClick={addScene} disabled={anyBusy} style={{ ...miniBtn, fontSize: '12px' }} title="Add a new scene to the queue">＋ Add Scene</button>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#bbb', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' }} title="Regenerate AI images for every scene (overwrites custom uploads too)">
-                        <input type="checkbox" checked={overwriteImages} onChange={e => setOverwriteImages(e.target.checked)} /> Overwrite images
+                    <button onClick={() => setBrandModal('library')} disabled={locked} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: locked ? 'not-allowed' : 'pointer', background: 'rgba(255,255,255,0.04)', color: '#ccc', fontWeight: 'bold', fontSize: '12px', opacity: locked ? 0.5 : 1 }}>🗂️ Brand Library</button>
+                    <button onClick={addScene} disabled={locked} style={{ ...miniBtn, fontSize: '12px' }} title="Add a new scene to the queue">＋ Add Scene</button>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#bbb', fontSize: '11px', fontWeight: 'bold', cursor: locked ? 'not-allowed' : 'pointer', opacity: locked ? 0.5 : 1 }} title="Regenerate AI images for every scene (overwrites custom uploads too)">
+                        <input type="checkbox" checked={overwriteImages} onChange={e => setOverwriteImages(e.target.checked)} disabled={locked} /> Overwrite images
                     </label>
                     {isPro && (
-                        <button onClick={animateAll} disabled={anyBusy || animateAllBusy} style={{ padding: '10px 14px', border: '1px solid rgba(212,175,55,0.5)', borderRadius: '10px', cursor: 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: (anyBusy || animateAllBusy) ? 0.6 : 1 }} title="Animate every rendered scene into realistic AI video (uses Pro credits)">
+                        <button onClick={animateAll} disabled={locked || animateAllBusy} style={{ padding: '10px 14px', border: '1px solid rgba(212,175,55,0.5)', borderRadius: '10px', cursor: (locked || animateAllBusy) ? 'not-allowed' : 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: (locked || animateAllBusy) ? 0.6 : 1 }} title="Animate every rendered scene into realistic AI video (uses Pro credits)">
                             {animateAllBusy ? '⏳ Animating all…' : '✨ Animate All (Pro)'}
                         </button>
                     )}
-                    <button onClick={renderAll} disabled={anyBusy} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: anyBusy ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: anyBusy ? 0.6 : 1 }}>
+                    <button onClick={renderAll} disabled={locked} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: locked ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: locked ? 0.6 : 1 }}>
                         {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
                     </button>
                 </div>
             </div>
+            )}
+            {showScenes && <>
             <input ref={imageInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { uploadSceneImage(uploadIdx, e.target.files?.[0]); setUploadIdx(null); e.target.value = ''; }} />
             <input ref={clipInputRef} type="file" accept="video/*,.mp4,.mov,.webm,.m4v" style={{ display: 'none' }} onChange={e => { uploadSceneClip(clipIdx, e.target.files?.[0]); setClipIdx(null); e.target.value = ''; }} />
-            {/* ===== Phase 4.5: Cast & Character Faces ===== */}
-            <SparkCastPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} />
+            </>}
 
+            {/* ===== Phase 4.5: Cast & Character Faces ===== */}
+            {showCast && (
+                <div style={showScenes ? {} : { marginTop: '4px' }}>
+                    <fieldset disabled={locked} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
+                        <SparkCastPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} />
+                    </fieldset>
+                </div>
+            )}
+
+            {/* ===== Neural Voice bar: picker + preview + batch re-render ===== */}
+            {showScenes && (
             <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
-                <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
+                <fieldset disabled={locked} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
+                    <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
+                </fieldset>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
+                    <button onClick={previewVoice} disabled={voicePreviewBusy || locked} style={{ ...miniBtn, color: GOLD }} title="Play a 2-3s sample of the selected neural voice">
+                        {voicePreviewBusy ? '⏳' : '▶ Preview Voice'}
+                    </button>
+                    <button onClick={renderVoicesAll} disabled={locked || !scenes.some(s => s.voiceover || s.onScreenText)} style={{ ...miniBtn, color: voicesStale ? '#f1c40f' : '#ccc', borderColor: voicesStale ? 'rgba(241,196,15,0.5)' : BORDER, fontWeight: 'bold' }} title="Re-render ALL voiceovers with current voice/speed/pitch — images & clips stay untouched">
+                        {busy.voices ? '⏳ Re-voicing…' : '🔄 Re-render All Voices'}
+                    </button>
+                    {voicesStale && !locked && <span style={{ fontSize: '10px', color: '#f1c40f', fontWeight: 'bold' }}>Voice settings changed — voices may be stale</span>}
+                </div>
                 <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
             </div>
-            {message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
+            )}
+            {showScenes && message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
 
+            {/* ===== Scene cards grid ===== */}
+            {showScenes && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(200px,1fr))', gap: '12px', marginTop: '14px' }}>
                 {scenes.map((s, i) => (
-                    <div key={i} style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div key={i} style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>#{s.sceneNumber || i + 1}</span>
                             <span style={{ fontSize: '10px', fontWeight: 'bold', color: badgeFor(s).c }}>{badgeFor(s).t}</span>
@@ -423,8 +531,12 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                 ) : (
                                     <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#15151a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666', fontSize: '11px' }}>No visual yet</div>
                                 )}
+                                {/* Engine origin pills — which tier/engine produced each asset */}
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                    <span style={pillStyle(visualPill(s).c)} title="Visual engine that created this scene's image/clip">{visualPill(s).t}</span>
+                                    {s.audioUrl && <span style={pillStyle(voicePill(s).c)} title="Voice engine + duration">{voicePill(s).t}</span>}
+                                </div>
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
-                                {s.audioUrl && <audio controls src={s.audioUrl} style={{ width: '100%', height: '32px' }} />}
                                 {(s.errorMessage || s.videoErrorMessage) && (
                                     <div>
                                         <div style={{ color: '#ffb4b4', fontSize: '10px', lineHeight: 1.4 }}>{errorSummary(s)}</div>
@@ -438,39 +550,52 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                         )}
                                     </div>
                                 )}
-                                {s.providerUsed && <div style={{ color: '#777', fontSize: '10px' }}>via {s.providerUsed}</div>}
+                                {/* ===== Row 1 — Visual controls ===== */}
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                    <button onClick={() => renderScene(i)} disabled={!!busy[i] || locked} style={{ ...miniBtn, flex: 1, color: GOLD, borderColor: 'rgba(212,175,55,0.4)', fontWeight: 'bold' }} title="Re-render AI image + voiceover">
+                                        {busy[i] === 'scene' ? '⏳' : '↻ AI Image'}
+                                    </button>
+                                    <button onClick={() => { setUploadIdx(i); imageInputRef.current?.click(); }} disabled={locked} style={miniBtn} title="Upload your own image">⬆ Upload</button>
+                                    <button onClick={() => setBrandModal(i)} disabled={locked} style={miniBtn} title="Pick from Snevio Brand Library">🗂️ Library</button>
+                                    <button onClick={() => { setClipIdx(i); clipInputRef.current?.click(); }} disabled={locked} style={miniBtn} title="Upload a real video clip (.mp4/.mov/.webm)">
+                                        {busy[`clip-${i}`] === 'clip' ? '⏳' : '🎬 Clip'}
+                                    </button>
+                                    <button onClick={() => animateScene(i)} disabled={!isPro || !s.imageUrl || locked || !!animSet[i] || s.videoStatus === 'GENERATING'} style={{ ...miniBtn, color: GOLD, opacity: (!isPro || !s.imageUrl) ? 0.45 : 1 }} title={!isPro ? 'Realistic AI Video requires Paid (Pro) mode' : !s.imageUrl ? 'Render a keyframe image first' : 'Animate into realistic AI video (Pro credits)'}>
+                                        {animSet[i] || s.videoStatus === 'GENERATING' ? '⏳' : isPro ? '✨ Animate' : '✨ Animate (Pro)'}
+                                    </button>
+                                </div>
 
-                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                    <button onClick={() => renderScene(i)} disabled={!!busy[i] || !!busy.all} style={{ flex: 1, padding: '8px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(212,175,55,0.14)', color: GOLD, fontSize: '11px', fontWeight: 'bold' }}>
-                                        {busy[i] === 'scene' ? '⏳' : (s.imageUrl || s.audioUrl ? '🔄 Re-render' : '🎬 Render')}
+                                {/* ===== Row 2 — Voice controls ===== */}
+                                <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                                    {s.audioUrl && <audio controls src={s.audioUrl} style={{ flex: 1, minWidth: '110px', height: '30px' }} />}
+                                    <button onClick={() => renderVoiceOnly(i)} disabled={locked} style={{ ...miniBtn, color: '#7ec8ff', whiteSpace: 'nowrap' }} title="Re-render voiceover only — keeps current image/clip">
+                                        {busy[`vo-${i}`] === 'voice' ? '⏳' : '🎙️ Redo Voice'}
                                     </button>
-                                    <button onClick={() => { setUploadIdx(i); imageInputRef.current?.click(); }} disabled={!!busy[`up-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Upload your own image for this scene">
-                                        {busy[`up-${i}`] === 'upload' ? '⏳' : '🖼️'}
-                                    </button>
-                                    <button onClick={() => setBrandModal(i)} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Pick from Snevio Brand Library">
-                                        🗂️
-                                    </button>
-                                    <button onClick={() => { setClipIdx(i); clipInputRef.current?.click(); }} disabled={!!busy[`clip-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Upload a real video clip (.mp4/.mov/.webm) for this scene">
-                                        {busy[`clip-${i}`] === 'clip' ? '⏳' : '🎬'}
-                                    </button>
-                                    <button onClick={() => renderVoiceOnly(i)} disabled={!!busy[`vo-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Re-render voiceover only — keeps current image/clip">
-                                        {busy[`vo-${i}`] === 'voice' ? '⏳' : '🔊'}
-                                    </button>
-                                    <button onClick={() => animateScene(i)} disabled={!isPro || !s.imageUrl || !!animSet[i] || s.videoStatus === 'GENERATING' || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: (!isPro || !s.imageUrl || !!animSet[i] || s.videoStatus === 'GENERATING') ? 'not-allowed' : 'pointer', background: 'rgba(212,175,55,0.1)', color: GOLD, fontSize: '11px', fontWeight: 'bold', opacity: (!isPro || !s.imageUrl) ? 0.45 : 1 }} title={!isPro ? 'Realistic AI Video requires Paid (Pro) mode' : !s.imageUrl ? 'Render a keyframe image first' : 'Animate this scene into realistic AI video (Pro credits)'}>
-                                        {animSet[i] || s.videoStatus === 'GENERATING' ? '⏳' : '✨'}
-                                    </button>
+                                    {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ ...miniBtn, textDecoration: 'none', whiteSpace: 'nowrap' }} title="Download MP3">⬇ MP3</a>}
+                                </div>
+
+                                {/* ===== Row 3 — Scene tools ===== */}
+                                <div style={{ display: 'flex', gap: '4px', borderTop: `1px solid rgba(255,255,255,0.06)`, paddingTop: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                    <button onClick={() => startEdit(i)} disabled={locked} style={miniBtn} title="Edit scene text">✏️ Edit</button>
                                     {s.imageUrl && castChars.length > 0 && (
-                                        <button onClick={() => setLockPick(lockPick === i ? null : i)} disabled={anyBusy} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: lockPick === i ? 'rgba(126,226,168,0.15)' : 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Lock this scene's face to a cast member (uses it as their reference for other scenes)">
-                                            🔒
+                                        <button onClick={() => setLockPick(lockPick === i ? null : i)} disabled={locked} style={{ ...miniBtn, color: lockPick === i ? '#7ee2a8' : '#ccc' }} title="Lock this scene's face to a cast member">
+                                            🔒 Lock Face
                                         </button>
                                     )}
-                                    {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>⬇️</a>}
-                                    {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>🔊</a>}
+                                    <button onClick={() => moveScene(i, -1)} disabled={i === 0 || locked} style={miniBtn} title="Move up">↑</button>
+                                    <button onClick={() => moveScene(i, 1)} disabled={i === scenes.length - 1 || locked} style={miniBtn} title="Move down">↓</button>
+                                    <button onClick={() => setMoreOpen(moreOpen === i ? null : i)} disabled={locked} style={miniBtn} title="More scene tools">⋯ More</button>
+                                    {moreOpen === i && (
+                                        <div style={{ position: 'absolute', zIndex: 20, background: '#1a1a20', border: `1px solid ${BORDER}`, borderRadius: '8px', padding: '6px', display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '150px', boxShadow: '0 8px 24px rgba(0,0,0,0.6)' }}>
+                                            {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ ...miniBtn, textDecoration: 'none', textAlign: 'center' }}>⬇ Download Image</a>}
+                                            <button onClick={() => { setMoreOpen(null); deleteScene(i); }} style={{ ...miniBtn, color: '#ff9d9d', textAlign: 'center' }}>🗑️ Delete Scene</button>
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Phase 4.5 — "use this AI face as character ref" picker */}
                                 {lockPick === i && castChars.length > 0 && (
-                                    <div style={{ background: '#0B0B0E', border: `1px solid rgba(126,226,168,0.35)`, borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                    <div style={{ background: '#0B0B0E', border: `1px solid rgba(126,226,168,0.35)`, borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '5px', position: 'relative' }}>
                                         <div style={{ fontSize: '10px', color: '#7ee2a8', fontWeight: 'bold' }}>🔒 Lock this face to:</div>
                                         <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                             {castChars.map(c => (
@@ -482,21 +607,15 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                         <div style={{ fontSize: '9px', color: '#888' }}>Pro mode will reuse this exact face via Fal Kontext in scenes tagged with this character.</div>
                                     </div>
                                 )}
-
-                                <div style={{ display: 'flex', gap: '4px', borderTop: `1px solid rgba(255,255,255,0.06)`, paddingTop: '6px' }}>
-                                    <button onClick={() => moveScene(i, -1)} disabled={i === 0 || anyBusy} style={{ ...miniBtn, flex: 1 }} title="Move up">↑</button>
-                                    <button onClick={() => moveScene(i, 1)} disabled={i === scenes.length - 1 || anyBusy} style={{ ...miniBtn, flex: 1 }} title="Move down">↓</button>
-                                    <button onClick={() => startEdit(i)} disabled={anyBusy} style={{ ...miniBtn, flex: 1 }} title="Edit scene text">✏️</button>
-                                    <button onClick={() => deleteScene(i)} disabled={anyBusy} style={{ ...miniBtn, flex: 1, color: '#ff9d9d' }} title="Delete scene">🗑️</button>
-                                </div>
                             </>
                         )}
                     </div>
                 ))}
             </div>
+            )}
 
             {/* ===== Storyboard Preview Player (9:16 modal) ===== */}
-            {previewIdx !== null && previewScene && (
+            {showScenes && previewIdx !== null && previewScene && (
                 <div onClick={closePreview} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
                     <div onClick={e => e.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
                         <div style={{ position: 'relative', width: 'min(78vw, 340px)', aspectRatio: '9/16', maxHeight: '78vh', borderRadius: '14px', overflow: 'hidden', border: `2px solid ${GOLD}`, background: '#000', boxShadow: '0 20px 60px rgba(0,0,0,0.7)' }}>
@@ -527,9 +646,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             )}
 
             {/* ===== Phase 3: MP4 Export Studio ===== */}
-            <div style={{ marginTop: '16px' }}>
-                <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} isTranslator={false} />
-            </div>
+            {showExport && (
+                <div style={{ marginTop: '16px' }}>
+                    <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} onExportBusy={onExportBusy} isTranslator={false} />
+                </div>
+            )}
 
             {/* ===== Phase 4.5: Pre-Render Cast Review modal ===== */}
             {castModal && (

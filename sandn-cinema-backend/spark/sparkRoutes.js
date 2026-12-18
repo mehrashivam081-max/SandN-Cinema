@@ -6,10 +6,10 @@ const SparkProject = require('./sparkModels');
 const SparkBrandAsset = SparkProject.SparkBrandAsset;
 const { runSparkPipeline, extractCastFromScenes, normalizeCharacters } = require('./sparkAiRouter');
 const { getProviderStatus } = require('./sparkProviders');
-const { saveBuffer, transcribeAudio, NEURAL_VOICES } = require('./sparkMedia');
-const { renderSceneAssets } = require('./sparkRender');
+const { saveBuffer, transcribeAudio, NEURAL_VOICES, voicePreview } = require('./sparkMedia');
+const { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
-const { renderReelExport, exportDubbedMp4 } = require('./sparkVideoEngine');
+const { renderReelExport, exportDubbedMp4, cancelExport } = require('./sparkVideoEngine');
 const { animateScene, animateAllScenes } = require('./sparkVideoAI');
 const { falKeys } = require('./sparkFal');
 
@@ -168,6 +168,10 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     videoErrorMessage: cleanStr(s.videoErrorMessage, 800),
     motionPrompt: cleanStr(s.motionPrompt, 500),
     characterKeys: (Array.isArray(s.characterKeys) ? s.characterKeys : []).map(k => cleanStr(k, 60)).filter(Boolean).slice(0, 6),
+    visualTier: ['ECO_FREE', 'PRO_PAID', 'MANUAL'].includes(s.visualTier) ? s.visualTier : '',
+    audioTier: ['ECO_FREE', 'PRO_PAID'].includes(s.audioTier) ? s.audioTier : '',
+    audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
+    audioDurationSec: Number(s.audioDurationSec) || 0,
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -301,6 +305,10 @@ router.put('/projects/:id/approve', async (req, res) => {
                 videoErrorMessage: cleanStr(s.videoErrorMessage, 800),
                 motionPrompt: cleanStr(s.motionPrompt, 500),
                 characterKeys: (Array.isArray(s.characterKeys) ? s.characterKeys : []).map(k => cleanStr(k, 60)).filter(Boolean).slice(0, 6),
+                visualTier: ['ECO_FREE', 'PRO_PAID', 'MANUAL'].includes(s.visualTier) ? s.visualTier : '',
+                audioTier: ['ECO_FREE', 'PRO_PAID'].includes(s.audioTier) ? s.audioTier : '',
+                audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
+                audioDurationSec: Number(s.audioDurationSec) || 0,
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -436,6 +444,10 @@ const applySceneAssets = (scene, assets) => {
     scene.audioUrl = assets.audioUrl || scene.audioUrl || '';
     scene.providerUsed = assets.providerUsed || '';
     scene.errorMessage = assets.errorMessage || '';
+    if (assets.visualTier) scene.visualTier = assets.visualTier;
+    if (assets.audioTier) scene.audioTier = assets.audioTier;
+    if (assets.audioProviderUsed !== undefined) scene.audioProviderUsed = assets.audioProviderUsed;
+    if (assets.audioDurationSec) scene.audioDurationSec = assets.audioDurationSec;
     scene.status = assets.ok ? 'ready' : 'failed';
     if (!scene.assetUrl && scene.imageUrl) scene.assetUrl = scene.imageUrl;
 };
@@ -495,7 +507,11 @@ router.post('/projects/:id/render-all', async (req, res) => {
         if (!queue.length) return res.json({ success: false, message: 'No scenes to render.' });
         const baseOpts = { ...renderOptsFrom(req.body || {}), forceImages: !!req.body?.forceImages }; // opt-in: overwrite custom/AI images
         const batchSeed = Date.now() % 997;
+        clearRenderCancel(project._id); // fresh batch starts un-cancelled
         for (let i = 0; i < queue.length; i++) {
+            if (isRenderCancelled(project._id)) {
+                return res.json({ success: true, message: `Render cancelled — ${i}/${queue.length} scene(s) completed; the rest were preserved.`, data: project, cancelled: true });
+            }
             const scene = queue[i];
             const opts = { ...baseOpts, seed: batchSeed + i * 131, forceImage: baseOpts.forceImages };
             persistVoiceOpts(scene, opts);
@@ -527,6 +543,7 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-image', sparkUpload.any(), 
         const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
         scene.imageUrl = saved.url;
         scene.providerUsed = 'custom-upload';
+        scene.visualTier = 'MANUAL';
         scene.errorMessage = '';
         if (scene.audioUrl) scene.status = 'ready';
         await persistScene(project._id, idx, scene);
@@ -602,6 +619,7 @@ router.post('/projects/:id/scenes/:sceneIndex/use-brand-asset', async (req, res)
 
         scene.imageUrl = url;
         scene.providerUsed = 'brand-asset';
+        scene.visualTier = 'MANUAL';
         scene.errorMessage = '';
         scene.status = scene.audioUrl ? 'ready' : (scene.status === 'failed' ? 'pending' : scene.status);
         await persistScene(project._id, idx, scene);
@@ -630,6 +648,7 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-clip', sparkUpload.any(), a
         const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: vExt, contentType: mime || 'video/mp4', req, filename: file.originalname });
         scene.videoClipUrl = saved.url;
         scene.providerUsed = 'video-clip-upload';
+        scene.visualTier = 'MANUAL';
         scene.errorMessage = '';
         if (scene.audioUrl || scene.imageUrl) scene.status = 'ready';
         await persistScene(project._id, idx, scene);
@@ -818,6 +837,64 @@ router.delete('/projects/:id/characters/:charKey/face', async (req, res) => {
     }
 });
 
+// ---------- Phase 4.5B: batch cancel + voice-only batch + voice preview ----------
+
+// POST /api/spark/projects/:id/render-cancel — stop an in-progress render-all / render-voices loop
+router.post('/projects/:id/render-cancel', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        cancelRender(project._id);
+        res.json({ success: true, message: 'Cancel signal sent — the batch stops after the current scene.' });
+    } catch (e) {
+        console.error('Spark render-cancel error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to cancel render.' });
+    }
+});
+
+// POST /api/spark/projects/:id/render-voices — audio-only batch TTS re-render (never touches images/clips)
+router.post('/projects/:id/render-voices', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const queue = project.sceneQueue || [];
+        if (!queue.length) return res.json({ success: false, message: 'No scenes to re-voice.' });
+        const voiceOpts = {
+            voice: cleanStr(req.body?.voice, 80),
+            rate: Number(req.body?.rate) || 0,
+            pitch: Number(req.body?.pitch) || 0
+        };
+        clearRenderCancel(project._id);
+        const result = await renderVoicesAll(project, voiceOpts, req);
+        const fresh = await SparkProject.findById(project._id).lean();
+        res.json({
+            success: true,
+            cancelled: !!result.cancelled,
+            message: result.cancelled
+                ? `Voice render cancelled — ${result.completedCount} scene(s) updated.`
+                : `🔊 Voiceovers refreshed for ${result.completedCount} scene(s) — images untouched.`,
+            data: fresh
+        });
+    } catch (e) {
+        console.error('Spark render-voices error:', e.message);
+        res.status(500).json({ success: false, message: `Voice re-render failed: ${e.message}` });
+    }
+});
+
+// POST /api/spark/voice-preview — 2-3s Edge Neural sample for the selected voice/rate/pitch (cached)
+router.post('/voice-preview', async (req, res) => {
+    try {
+        const result = await voicePreview({
+            voice: cleanStr(req.body?.voice, 80),
+            rate: Number(req.body?.rate) || 0,
+            pitch: Number(req.body?.pitch) || 0,
+            language: cleanStr(req.body?.language, 40) || 'hinglish'
+        }, req);
+        res.json({ success: true, data: result });
+    } catch (e) {
+        console.error('Spark voice-preview error:', e.message);
+        res.status(500).json({ success: false, message: `Voice preview failed: ${e.message}` });
+    }
+});
+
 // POST /api/spark/projects/:id/scenes/:sceneIndex/animate — Fal.ai I2V for ONE scene (PRO only)
 router.post('/projects/:id/scenes/:sceneIndex/animate', async (req, res) => {
     try {
@@ -891,7 +968,7 @@ router.post('/projects/:id/translate-video', sparkUpload.any(), async (req, res)
 
 // ---------- Phase 3: FFmpeg MP4 export ----------
 
-const EXPORT_JOB_IDLE = { status: 'IDLE', progress: 0, stage: '', videoUrl: '', srtUrl: '', durationSec: 0, settings: {}, errorMessage: '', updatedAt: null };
+const EXPORT_JOB_IDLE = { status: 'IDLE', progress: 0, stage: '', videoUrl: '', srtUrl: '', durationSec: 0, settings: {}, errorMessage: '', captionsBurned: false, captionsNote: '', updatedAt: null };
 
 const setExportJob = (projectId, $set) =>
     SparkProject.findByIdAndUpdate(projectId, { $set: { ...$set, 'exportJob.updatedAt': new Date() } });
@@ -917,7 +994,8 @@ router.post('/projects/:id/export', async (req, res) => {
         await setExportJob(project._id, {
             'exportJob.status': 'RENDERING', 'exportJob.progress': 0,
             'exportJob.stage': 'Starting export…', 'exportJob.videoUrl': '', 'exportJob.srtUrl': '',
-            'exportJob.durationSec': 0, 'exportJob.settings': settings, 'exportJob.errorMessage': ''
+            'exportJob.durationSec': 0, 'exportJob.settings': settings, 'exportJob.errorMessage': '',
+            'exportJob.captionsBurned': false, 'exportJob.captionsNote': ''
         });
 
         // Background job — all progress via atomic $set (no VersionError, survives client disconnect).
@@ -931,15 +1009,25 @@ router.post('/projects/:id/export', async (req, res) => {
                 await setExportJob(project._id, {
                     'exportJob.status': 'READY', 'exportJob.progress': 100, 'exportJob.stage': 'Export ready',
                     'exportJob.videoUrl': result.videoUrl, 'exportJob.srtUrl': result.srtUrl || '',
-                    'exportJob.durationSec': result.durationSec || 0, 'exportJob.errorMessage': ''
+                    'exportJob.durationSec': result.durationSec || 0, 'exportJob.errorMessage': '',
+                    'exportJob.captionsBurned': !!result.captionsBurned,
+                    'exportJob.captionsNote': result.captionsNote || ''
                 });
                 console.log(`🎬 Spark export READY for project ${project._id} (${result.resolution || 'source'})`);
             } catch (e) {
-                console.error('Spark export job failed:', e.message);
-                await setExportJob(project._id, {
-                    'exportJob.status': 'FAILED', 'exportJob.stage': 'Export failed',
-                    'exportJob.errorMessage': String(e.message || e).slice(0, 600)
-                }).catch(() => {});
+                if (e.cancelled) {
+                    console.log(`🛑 Spark export CANCELLED for project ${project._id}`);
+                    await setExportJob(project._id, {
+                        'exportJob.status': 'CANCELLED', 'exportJob.stage': 'Export cancelled',
+                        'exportJob.errorMessage': ''
+                    }).catch(() => {});
+                } else {
+                    console.error('Spark export job failed:', e.message);
+                    await setExportJob(project._id, {
+                        'exportJob.status': 'FAILED', 'exportJob.stage': 'Export failed',
+                        'exportJob.errorMessage': String(e.message || e).slice(0, 600)
+                    }).catch(() => {});
+                }
             }
         });
 
@@ -948,6 +1036,22 @@ router.post('/projects/:id/export', async (req, res) => {
     } catch (e) {
         console.error('Spark export start error:', e.message);
         res.status(500).json({ success: false, message: `Failed to start export: ${e.message}` });
+    }
+});
+
+// POST /api/spark/projects/:id/export/cancel — real FFmpeg cancellation (SIGTERM -> SIGKILL)
+router.post('/projects/:id/export/cancel', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const wasActive = project.exportJob?.status === 'RENDERING';
+        const signaled = cancelExport(project._id);
+        if (signaled) {
+            await setExportJob(project._id, { 'exportJob.status': 'CANCELLED', 'exportJob.stage': 'Export cancelled', 'exportJob.errorMessage': '' });
+        }
+        res.json({ success: true, message: signaled ? 'Export cancelled.' : (wasActive ? 'Cancel signal sent.' : 'No active export to cancel.') });
+    } catch (e) {
+        console.error('Spark export-cancel error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to cancel export.' });
     }
 });
 

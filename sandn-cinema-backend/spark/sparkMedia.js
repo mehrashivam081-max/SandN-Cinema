@@ -809,7 +809,38 @@ const generateSceneAudio = async (project, scene = {}, req, opts = {}) => {
     const pitch = opts.pitch || scene.pitch || 0;
     const { buffer, provider, voice: usedVoice } = await textToSpeech(text, { language, tier, voice, rate, pitch });
     const saved = await saveBuffer(buffer, { folder: 'spark/audio', ext: 'mp3', contentType: 'audio/mpeg', req, filename: `voiceover-${scene.sceneNumber || 'x'}` });
-    return { audioUrl: saved.url, providerUsed: `${provider}:${usedVoice || resolveVoice(voice, language)}`, storage: saved.provider };
+    // Edge Neural MP3 ≈ 48 kbit/s mono (~6 KB/s); OpenAI tts-1 ≈ similar ballpark.
+    // Good enough for an honest "⏱️ ~Ns" chip — export probes the real duration anyway.
+    const durationSec = Math.max(1, Math.round((buffer.length / 6000) * 10) / 10);
+    return { audioUrl: saved.url, providerUsed: `${provider}:${usedVoice || resolveVoice(voice, language)}`, storage: saved.provider, durationSec };
+};
+
+// ---------- Phase 4.5B: voice preview (2-3s Edge Neural sample, cached) ----------
+const VOICE_PREVIEW_TEXT = {
+    hindi: 'Namaste! Ye hai aapki neural voice ka chhota sa sample.',
+    english: 'Hello! This is a short sample of your neural voice.',
+    marathi: 'Namaskar! Ho tumchya neural voice cha_sample aahe.',
+    gujarati: 'Namaste! Aapni neural voice no chhoto sample.',
+    tamil: 'Vanakkam! ULLadhu ungal pudiya voice oda ssample.',
+    telugu: 'Namaskaram! Idi nuvvu voice sampel.',
+    punjabi: 'Sat Sri Akal! Eh tussi di voice di sample hai.',
+    spanish: 'Hola! Esta es una muestra de tu voz neuronal.',
+    hinglish: 'Hey! Ye hai aapki neural voice ka chhota sa sample — sunke dekhiye.'
+};
+const voicePreviewCache = new Map(); // key -> { url, at }
+const VOICE_PREVIEW_TTL = 6 * 60 * 60 * 1000;
+
+const voicePreview = async ({ voice = '', rate = 0, pitch = 0, language = 'hinglish' } = {}, req) => {
+    const resolved = resolveVoice(voice, language);
+    const key = `${resolved}|${Number(rate) || 0}|${Number(pitch) || 0}`;
+    const hit = voicePreviewCache.get(key);
+    if (hit && Date.now() - hit.at < VOICE_PREVIEW_TTL) return { url: hit.url, voice: resolved };
+    const lang = normLanguage(language);
+    const text = VOICE_PREVIEW_TEXT[lang] || VOICE_PREVIEW_TEXT.hinglish;
+    const buffer = await edgeNeuralTts(text, resolved, rate, pitch);
+    const saved = await saveBuffer(buffer, { folder: 'spark/preview', ext: 'mp3', contentType: 'audio/mpeg', req, filename: `voice-preview-${resolved}` });
+    voicePreviewCache.set(key, { url: saved.url, at: Date.now() });
+    return { url: saved.url, voice: resolved };
 };
 
 module.exports = {
@@ -819,6 +850,7 @@ module.exports = {
     textToSpeech,
     generateSceneImage,
     generateSceneAudio,
+    voicePreview,
     buildVisualPrompt,
     hasS3,
     NEURAL_VOICES,

@@ -11,7 +11,7 @@ const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 
-const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, isTranslator }) => {
+const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, onExportBusy, isTranslator }) => {
     const [settings, setSettings] = useState({
         resolution: 'auto',
         kenBurns: true,
@@ -43,6 +43,10 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
     // Sync job state when project refreshes
     useEffect(() => { setJob(project?.exportJob || null); }, [project?._id, project?.exportJob?.status, project?.exportJob?.updatedAt]);
 
+    // Report export activity upward so scene controls lock during FFmpeg render.
+    useEffect(() => { onExportBusy?.(job?.status === 'RENDERING'); }, [job?.status, onExportBusy]);
+    useEffect(() => () => onExportBusy?.(false), [onExportBusy]);
+
     // Poll export-status every 2.5s while rendering
     useEffect(() => {
         if (job?.status !== 'RENDERING' || !project?._id) {
@@ -64,6 +68,10 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                         sparkToast(`Export failed: ${j.errorMessage || 'unknown'}`, 'error');
                         clearInterval(pollRef.current); pollRef.current = null;
                         onChanged?.();
+                    } else if (j.status === 'CANCELLED') {
+                        sparkToast('🛑 Export cancelled', 'info');
+                        clearInterval(pollRef.current); pollRef.current = null;
+                        onChanged?.();
                     }
                 }
             } catch (e) { /* keep polling */ }
@@ -83,6 +91,16 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
             } else sparkToast(res.data.message || 'Export failed to start', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Export failed to start', 'error'); }
         setStarting(false);
+    };
+
+    // Real FFmpeg cancellation — SIGTERM → SIGKILL server-side.
+    const cancelExportJob = async () => {
+        try {
+            await axios.post(`${sparkBase}/projects/${project._id}/export/cancel`, {}, { headers: auth() });
+            sparkToast('🛑 Cancelling export…', 'info');
+            setJob(j => ({ ...(j || {}), status: 'CANCELLED', stage: 'Export cancelled' }));
+            onChanged?.();
+        } catch (e) { sparkToast(e.response?.data?.message || 'Cancel failed', 'error'); }
     };
 
     const uploadBgm = async (e) => {
@@ -135,9 +153,10 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                 </div>
             )}
 
-            {/* Settings */}
+            {/* Settings — locked while FFmpeg is rendering */}
             {!isTranslator && (
-                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', marginTop: '12px', alignItems: 'center' }}>
+                <fieldset disabled={isRendering} style={{ border: 'none', padding: 0, margin: '12px 0 0', minWidth: 0, opacity: isRendering ? 0.55 : 1 }}>
+                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
                     <label style={lab}><input type="checkbox" checked={settings.kenBurns} onChange={() => toggle('kenBurns')} /> Ken Burns Motion</label>
                     <label style={lab} title="Subtle 0.25s fade in/out on each scene clip"><input type="checkbox" checked={settings.transitions} onChange={() => toggle('transitions')} /> Scene Transitions</label>
                     <label style={lab}><input type="checkbox" checked={settings.captions} onChange={() => toggle('captions')} /> Burned Captions</label>
@@ -153,8 +172,10 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                         <option value="1080p">1080p HD (Pro)</option>
                     </select>
                 </div>
+                </fieldset>
             )}
             {!isTranslator && (
+                <fieldset disabled={isRendering} style={{ border: 'none', padding: 0, margin: '12px 0 0', minWidth: 0, opacity: isRendering ? 0.55 : 1 }}>
                 <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '12px', alignItems: 'center' }}>
                     <input ref={fileRef} type="file" accept="audio/*" style={{ display: 'none' }} onChange={uploadBgm} />
                     <button onClick={() => fileRef.current?.click()} disabled={bgmBusy} style={{ padding: '7px 12px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }}>
@@ -170,6 +191,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                         </>
                     )}
                 </div>
+                </fieldset>
             )}
 
             {/* Progress */}
@@ -182,6 +204,15 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                     <div style={{ height: '8px', borderRadius: '6px', background: '#0B0B0E', border: `1px solid ${BORDER}`, overflow: 'hidden' }}>
                         <div style={{ height: '100%', width: `${pct}%`, background: 'linear-gradient(90deg,#D4AF37,#f5d97a)', transition: 'width 0.6s ease', borderRadius: '6px' }} />
                     </div>
+                    <button onClick={cancelExportJob} style={{ marginTop: '8px', padding: '6px 14px', border: '1px solid rgba(255,107,107,0.5)', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,107,107,0.1)', color: '#ff9d9d', fontSize: '11px', fontWeight: 'bold' }}>
+                        ✖ Cancel Export
+                    </button>
+                </div>
+            )}
+
+            {job?.status === 'CANCELLED' && (
+                <div style={{ marginTop: '12px', padding: '8px 12px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', color: '#999', fontSize: '11.5px' }}>
+                    🛑 Export cancelled — partial files cleaned up. You can re-render anytime.
                 </div>
             )}
 
@@ -197,6 +228,12 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                     <video controls playsInline src={job.videoUrl} style={{ width: 'min(240px, 60vw)', aspectRatio: '9/16', borderRadius: '12px', border: `1px solid ${BORDER}`, background: '#000' }} />
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <div style={{ color: '#7ee2a8', fontSize: '12px', fontWeight: 'bold' }}>✅ Export ready{job.durationSec ? ` • ${Math.floor(job.durationSec / 60)}:${String(job.durationSec % 60).padStart(2, '0')}` : ''}</div>
+                        {/* Caption burn confirmation — honest backend-reported status */}
+                        {job.captionsBurned ? (
+                            <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#7ee2a8' }}>✓ Captions burned into MP4</div>
+                        ) : (
+                            <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#f1c40f' }}>⚠ Captions SRT only{job.captionsNote ? ` — ${job.captionsNote}` : ''}</div>
+                        )}
                         <a href={job.videoUrl} download style={{ padding: '9px 14px', borderRadius: '8px', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', textDecoration: 'none', textAlign: 'center' }}>⬇️ Download MP4</a>
                         {job.srtUrl && <a href={job.srtUrl} download style={{ padding: '9px 14px', borderRadius: '8px', border: `1px solid ${BORDER}`, color: '#ccc', fontWeight: 'bold', fontSize: '12px', textDecoration: 'none', textAlign: 'center' }}>⬇️ Download SRT</a>}
                         <button onClick={startExport} disabled={disabled || isRendering || starting} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'transparent', color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>🔄 Re-render MP4</button>

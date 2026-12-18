@@ -35,6 +35,10 @@ const SparkHub = ({ apiBase, getToken }) => {
     const [collapsed, setCollapsed] = useState(false);
     const [modal, setModal] = useState(null);             // { type: 'edit'|'delete', project }
     const [editForm, setEditForm] = useState(null);
+    // Phase 4.5B — project layout: 'step' (guided 4-step) | 'all' (all-in-one), persisted
+    const [layoutMode, setLayoutMode] = useState(() => { try { return localStorage.getItem('spark_view_mode') || 'step'; } catch { return 'step'; } });
+    const [step, setStep] = useState(0);
+    const [exportBusy, setExportBusy] = useState(false);   // MP4 export running → locks project controls
 
     const headers = useCallback(() => ({ Authorization: `Bearer ${getToken()}` }), [getToken]);
 
@@ -63,6 +67,18 @@ const SparkHub = ({ apiBase, getToken }) => {
     };
 
     useEffect(() => { loadProviders(); loadProjects(); }, []);
+    useEffect(() => { setStep(0); }, [selected?._id]);
+
+    const setLayout = (m) => { setLayoutMode(m); try { localStorage.setItem('spark_view_mode', m); } catch { /* private mode */ } };
+
+    // Project-level tier switch — preserves all scenes/assets (atomic PUT).
+    const switchProjectTier = async (t) => {
+        if (!selected || t === selected.tier) return;
+        const anyJob = renderBusy || exportBusy || busy || Object.values(genById).some(g => g?.active);
+        if (anyJob) { sparkToast('⏳ Wait for the current job to finish before switching tier', 'error'); return; }
+        const updated = await updateProject(selected, { tier: t });
+        if (updated) sparkToast(`Switched to ${t === 'PRO_PAID' ? '💎 Paid (Pro)' : '🌱 Free (Eco)'}`, 'success');
+    };
 
     const clearGenTimers = (id) => {
         (stageTimers.current[id] || []).forEach(clearTimeout);
@@ -374,50 +390,120 @@ const SparkHub = ({ apiBase, getToken }) => {
 
                 {/* ===== Main content ===== */}
                 <div style={{ flex: '1 1 520px', minWidth: '300px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    {viewMode === 'simple' ? (
-                        selected?.mode === 'VIDEO_TRANSLATOR' ? (
-                            <SparkTranslatorView project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} tier={tier} />
-                        ) : (
-                            <SparkSimpleView
-                                project={selected}
-                                tier={tier}
-                                busy={busy}
-                                genActive={!!genById[selected?._id]?.active}
-                                genStage={genById[selected?._id]?.stage}
-                                onCancelGenerate={cancelGenerate}
-                                onCreate={createProject}
-                                onGenerate={generate}
-                                onApprove={approve}
-                                onStatus={setStatus}
-                                onNewProject={() => setSelected(null)}
-                                sparkBase={sparkBase}
-                                getToken={getToken}
-                                renderBusy={renderBusy}
-                                onEditProject={openEdit}
-                            />
-                        )
-                    ) : (
-                        <SparkAdvancedView
-                            project={selected}
-                            busy={busy}
-                            onSaveBible={saveBible}
-                            onApprove={approve}
-                            onStatus={setStatus}
-                            sparkBase={sparkBase}
-                            getToken={getToken}
-                            renderBusy={renderBusy}
-                            onUpdateQueue={saveSceneQueue}
-                            onEditProject={openEdit}
-                        />
+                    {selected && (
+                        <>
+                            {/* ===== Phase 4.5B: Project tier bar + view switcher ===== */}
+                            <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '14px', padding: '12px 16px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                    {selected.tier === 'PRO_PAID' ? (
+                                        <span style={{ fontSize: '12px', fontWeight: 'bold', color: GOLD, background: 'rgba(212,175,55,0.15)', border: `1px solid ${BORDER}`, padding: '5px 12px', borderRadius: '20px' }}>💎 Running on Paid (Pro)</span>
+                                    ) : (
+                                        <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#7ee2a8', background: 'rgba(126,226,168,0.1)', border: '1px solid rgba(126,226,168,0.3)', padding: '5px 12px', borderRadius: '20px' }}>🌱 Running on Free (Eco — ₹0)</span>
+                                    )}
+                                    <button onClick={() => switchProjectTier(selected.tier === 'PRO_PAID' ? 'ECO_FREE' : 'PRO_PAID')} disabled={!!(renderBusy || exportBusy || busy || Object.values(genById).some(g => g?.active))} style={{ ...iconBtn, padding: '6px 12px', fontSize: '11px', fontWeight: 'bold', color: GOLD, opacity: (renderBusy || exportBusy || busy) ? 0.5 : 1 }} title="Switch engine tier — all scenes & assets are preserved">
+                                        ⇄ {selected.tier === 'PRO_PAID' ? 'Switch to Eco' : 'Switch to Pro'}
+                                    </button>
+                                    <span style={{ fontSize: '10px', color: '#777' }}>Per-scene pills show which engine actually made each asset</span>
+                                </div>
+                                {selected.mode !== 'VIDEO_TRANSLATOR' && (
+                                    <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
+                                        {[['step', '🧭 Step-by-Step'], ['all', '⚡ All-in-One']].map(([k, label]) => (
+                                            <button key={k} onClick={() => setLayout(k)} style={{
+                                                padding: '7px 13px', border: 'none', cursor: 'pointer', fontSize: '11.5px', fontWeight: 'bold',
+                                                background: layoutMode === k ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : 'transparent',
+                                                color: layoutMode === k ? '#0B0B0E' : '#ccc'
+                                            }}>{label}</button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* ===== Step progress bar (step mode only) ===== */}
+                            {layoutMode === 'step' && selected.mode !== 'VIDEO_TRANSLATOR' && (
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                    {['1. Script & Brief', '2. Cast & Faces', '3. Scenes & Voice', '4. Export & Launch Kit'].map((label, i) => {
+                                        const done = i === 0 ? !!(selected.options?.length || selected.sceneQueue?.length)
+                                            : i === 1 ? !!selected.castReviewed
+                                            : i === 2 ? (selected.sceneQueue || []).length > 0 && (selected.sceneQueue || []).every(s => s.imageUrl || s.videoClipUrl)
+                                            : selected.exportJob?.status === 'READY';
+                                        const active = step === i;
+                                        return (
+                                            <button key={i} onClick={() => setStep(i)} style={{
+                                                flex: '1 1 140px', padding: '8px 10px', borderRadius: '10px', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold', textAlign: 'center',
+                                                border: `1px solid ${active ? GOLD : done ? 'rgba(126,226,168,0.4)' : BORDER}`,
+                                                background: active ? 'rgba(212,175,55,0.14)' : done ? 'rgba(126,226,168,0.07)' : 'rgba(255,255,255,0.03)',
+                                                color: active ? GOLD : done ? '#7ee2a8' : '#999'
+                                            }}>
+                                                {done && !active ? '✓ ' : ''}{label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </>
                     )}
 
-                    {/* ===== Scene assets (Simple + Advanced preview) ===== */}
-                    {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.sceneQueue?.length > 0 && (
-                        <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} />
-                    )}
+                    {(() => {
+                        const isTranslator = selected?.mode === 'VIDEO_TRANSLATOR';
+                        const stepFocus = ['script', 'cast', 'scenes', 'export'][Math.min(step, 3)];
+                        const showStep = (k) => layoutMode === 'all' || stepFocus === k;
+                        const sceneFocus = layoutMode === 'all' ? 'all' : stepFocus; // 'cast' | 'scenes' | 'export'
+                        const showSceneAssets = !isTranslator && (selected?.sceneQueue?.length > 0) && (layoutMode === 'all' || stepFocus !== 'script');
+                        return (<>
+                            {showStep('script') && (viewMode === 'simple' ? (
+                                isTranslator ? (
+                                    <SparkTranslatorView project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} tier={tier} />
+                                ) : (
+                                    <SparkSimpleView
+                                        project={selected}
+                                        tier={tier}
+                                        busy={busy}
+                                        genActive={!!genById[selected?._id]?.active}
+                                        genStage={genById[selected?._id]?.stage}
+                                        onCancelGenerate={cancelGenerate}
+                                        onCreate={createProject}
+                                        onGenerate={generate}
+                                        onApprove={approve}
+                                        onStatus={setStatus}
+                                        onNewProject={() => setSelected(null)}
+                                        sparkBase={sparkBase}
+                                        getToken={getToken}
+                                        renderBusy={renderBusy || exportBusy}
+                                        onEditProject={openEdit}
+                                    />
+                                )
+                            ) : (
+                                <SparkAdvancedView
+                                    project={selected}
+                                    busy={busy}
+                                    onSaveBible={saveBible}
+                                    onApprove={approve}
+                                    onStatus={setStatus}
+                                    sparkBase={sparkBase}
+                                    getToken={getToken}
+                                    renderBusy={renderBusy || exportBusy}
+                                    onUpdateQueue={saveSceneQueue}
+                                    onEditProject={openEdit}
+                                />
+                            ))}
 
-                    {/* ===== Launch Kit (when options exist) ===== */}
-                    {selected?.mode !== 'VIDEO_TRANSLATOR' && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
+                            {/* ===== Scene assets — cast / scenes+voice / export focus ===== */}
+                            {showSceneAssets && (
+                                <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} onExportBusy={setExportBusy} exportBusy={exportBusy} focus={sceneFocus} />
+                            )}
+
+                            {/* ===== Launch Kit (step 4 / all-in-one) ===== */}
+                            {showStep('export') && !isTranslator && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
+                        </>);
+                    })()}
+
+                    {/* ===== Step navigation ===== */}
+                    {layoutMode === 'step' && selected && selected.mode !== 'VIDEO_TRANSLATOR' && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
+                            <button onClick={() => setStep(s => Math.max(0, s - 1))} disabled={step === 0} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: step === 0 ? '#555' : GOLD, cursor: step === 0 ? 'not-allowed' : 'pointer' }}>← Back</button>
+                            <button onClick={() => setStep(s => Math.min(3, s + 1))} disabled={step >= 3} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: step >= 3 ? '#555' : GOLD, cursor: step >= 3 ? 'not-allowed' : 'pointer' }}>Next Step →</button>
+                        </div>
+                    )}
                 </div>
             </div>
 

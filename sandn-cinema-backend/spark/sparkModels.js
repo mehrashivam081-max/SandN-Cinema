@@ -21,6 +21,11 @@ const sparkSceneSchema = new mongoose.Schema({
     videoErrorMessage: { type: String, default: '' },
     motionPrompt: { type: String, default: '' }, // camera + subject action for image-to-video
     characterKeys: { type: [String], default: [] }, // Phase 4.5 — cast members in this scene (ordered by prominence)
+    // Phase 4.5B — per-scene engine origin tracking (survives later tier switches)
+    visualTier: { type: String, enum: ['ECO_FREE', 'PRO_PAID', 'MANUAL', ''], default: '' },
+    audioTier: { type: String, enum: ['ECO_FREE', 'PRO_PAID', ''], default: '' },
+    audioProviderUsed: { type: String, default: '' },
+    audioDurationSec: { type: Number, default: 0 },
     audioUrl: { type: String, default: '' },
     errorMessage: { type: String, default: '' },
     providerUsed: { type: String, default: '' },
@@ -97,7 +102,7 @@ const sparkProjectSchema = new mongoose.Schema({
 
     // Phase 3 — async MP4 export job state (reel stitch / dubbed video)
     exportJob: {
-        status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED'], default: 'IDLE' },
+        status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED', 'CANCELLED'], default: 'IDLE' },
         progress: { type: Number, default: 0 },
         stage: { type: String, default: '' },
         videoUrl: { type: String, default: '' },
@@ -105,6 +110,8 @@ const sparkProjectSchema = new mongoose.Schema({
         durationSec: { type: Number, default: 0 },
         settings: { type: Object, default: {} },
         errorMessage: { type: String, default: '' },
+        captionsBurned: { type: Boolean, default: false },
+        captionsNote: { type: String, default: '' },
         updatedAt: { type: Date, default: null }
     },
 

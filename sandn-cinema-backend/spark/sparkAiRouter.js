@@ -354,9 +354,16 @@ const extractCastFromScenes = async (project, tier = 'ECO_FREE') => {
     })).filter(s => s.text || s.visual);
     if (!scenes.length && !project.inputText) return { characters: [], sceneCharacterMap: [] };
 
+    // Phase 4.5B — smart merge: hand the LLM the existing cast so it REUSES keys
+    // instead of inventing duplicates ('Couple Woman' vs existing 'Client Bride').
+    const existing = (project.characters || []).map(c => ({ key: c.key, name: c.name, role: c.role, faceMode: c.faceMode }));
+    const existingBlock = existing.length
+        ? `\nEXISTING CAST (already saved — REUSE these keys/names for the same people; only add genuinely NEW distinct characters):\n${JSON.stringify(existing)}\n`
+        : '';
+
     const prompt = `You are a casting director for a short vertical video.
 Project context — audience: ${bible.targetAudience || ''}; language: ${bible.language || ''}; tone: ${bible.tone || ''}; style: ${bible.visualStyle || ''}.
-Story/script text: """${String(project.inputText || '').slice(0, 6000)}"""
+${existingBlock}Story/script text: """${String(project.inputText || '').slice(0, 6000)}"""
 Approved script: """${String(project.options?.find(o => o.id === project.approvedOptionId)?.fullScript || project.auditSummary || '').slice(0, 4000)}"""
 Scenes (numbered):
 ${scenes.map(s => `#${s.n}: ${s.text} | visual: ${s.visual}`).join('\n').slice(0, 8000)}
@@ -367,7 +374,7 @@ Return STRICT JSON only:
   "characters": [{"key":"snake_case_id","name":"Display Name","role":"MAIN|SUPPORTING","appearanceDesc":"ONE concise visual anchor: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent everywhere"}],
   "sceneCast": [{"sceneNumber":1,"characterKeys":["key1","key2"]}]
 }
-Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY scene (use [] for scenes with no people); characterKeys must match your characters keys.`;
+Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY scene (use [] for scenes with no people); characterKeys must match your characters keys. Reuse existing character keys/names whenever the same person/role appears (e.g., do NOT create 'Couple Woman' if 'Client Bride' already exists). Only add a brand-new character if genuinely distinct.`;
 
     const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE',
         'You are a precise JSON-only casting assistant for video production. Respond with STRICT valid JSON only — no markdown, no commentary.',
