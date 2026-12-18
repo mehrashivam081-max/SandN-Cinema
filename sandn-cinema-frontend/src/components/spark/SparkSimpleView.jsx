@@ -199,10 +199,10 @@ const SparkSimpleView = ({ project, tier, busy, genActive, genStage, onCancelGen
                         </div>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                             {onEditProject && (
-                                <button onClick={() => onEditProject(project)} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontSize: '12px', fontWeight: 'bold' }}>✏️ Edit</button>
+                                <button onClick={() => onEditProject(project)} disabled={actionsLocked} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: actionsLocked ? 'not-allowed' : 'pointer', background: 'transparent', color: '#ccc', fontSize: '12px', fontWeight: 'bold', opacity: actionsLocked ? 0.5 : 1 }} title={actionsLocked ? 'Wait or Cancel active job first' : ''}>✏️ Edit</button>
                             )}
                             {onNewProject && (
-                                <button onClick={onNewProject} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: 'pointer', background: 'transparent', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>＋ New Project</button>
+                                <button onClick={onNewProject} disabled={actionsLocked} style={{ padding: '10px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', cursor: actionsLocked ? 'not-allowed' : 'pointer', background: 'transparent', color: GOLD, fontSize: '12px', fontWeight: 'bold', opacity: actionsLocked ? 0.5 : 1 }} title={actionsLocked ? 'Wait or Cancel active job first' : ''}>＋ New Project</button>
                             )}
                             <button onClick={() => onGenerate(project)} disabled={genActive || actionsLocked} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: (genActive || actionsLocked) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (genActive || actionsLocked) ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                 {genActive ? (

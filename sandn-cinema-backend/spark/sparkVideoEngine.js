@@ -47,10 +47,14 @@ const cancelExport = (projectId) => {
     const proc = job.proc;
     if (proc && !proc.killed) {
         try { proc.kill('SIGTERM'); } catch (e) { /* ignore */ }
-        setTimeout(() => { try { if (!proc.killed) proc.kill('SIGKILL'); } catch (e) { /* ignore */ } }, 3000).unref?.();
+        setTimeout(() => { try { if (!proc.killed) proc.kill('SIGKILL'); } catch (e) { /* ignore */ } }, 1000).unref?.();
     }
     return true;
 };
+
+// Sprint 1 — lets the route layer check cancellation before EVERY exportJob DB write
+// so a late progress tick / completion can never resurrect CANCELLED -> RENDERING/READY.
+const isExportCancelled = (projectId) => !!activeExports.get(String(projectId))?.cancelled;
 
 const runFfmpeg = (args, { timeoutMs = 10 * 60 * 1000, job = null } = {}) => new Promise((resolve, reject) => {
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
@@ -377,6 +381,8 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
         const srtSaved = await saveBuffer(Buffer.from(srt, 'utf8'), { folder: 'spark/exports', ext: 'srt', contentType: 'application/x-subrip', req, filename: `reel-${project._id}` });
 
         const totalDur = durations.reduce((a, b) => a + b, 0);
+        // Cancel may have landed during the S3 upload — never report success after it.
+        if (isCancelled(job)) throw cancelError();
         onProgress('Export ready', 100);
         return {
             videoUrl: mp4Saved.url,
@@ -445,6 +451,7 @@ const exportDubbedMp4 = async (project, settings = {}, onProgress = () => {}, re
         const buf = fs.readFileSync(outPath);
         const saved = await saveBuffer(buf, { folder: 'spark/exports', ext: 'mp4', contentType: 'video/mp4', req, filename: `dubbed-${project._id}` });
         const dur = await probeDuration(outPath);
+        if (isCancelled(job)) throw cancelError();
         onProgress('Export ready', 100);
         return { videoUrl: saved.url, srtUrl, durationSec: Math.round(dur), captionsBurned: false, captionsNote: '', resolution: 'source' };
     } finally {
@@ -453,4 +460,4 @@ const exportDubbedMp4 = async (project, settings = {}, onProgress = () => {}, re
     }
 };
 
-module.exports = { renderReelExport, exportDubbedMp4, renderSceneClip, probeDuration, ffmpegBin, cancelExport, probeFilters };
+module.exports = { renderReelExport, exportDubbedMp4, renderSceneClip, probeDuration, ffmpegBin, cancelExport, isExportCancelled, probeFilters };

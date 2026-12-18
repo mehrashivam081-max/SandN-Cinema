@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import SparkMediaControls from './SparkMediaControls';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Advanced Studio (Pro controls)
@@ -83,8 +82,8 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🧠 Project Bible — persistent memory</h3>
                     <div style={{ display: 'flex', gap: '8px' }}>
-                        {onEditProject && <button onClick={() => onEditProject(project)} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'transparent', color: '#ccc', fontWeight: 'bold', fontSize: '12px' }}>✏️ Edit Project</button>}
-                        <button onClick={async () => { await onSaveBible(project, bible); bibleDirty.current = false; }} disabled={busy === 'bible' || !bible} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px' }}>
+                        {onEditProject && <button onClick={() => onEditProject(project)} disabled={actionsLocked} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: actionsLocked ? 'not-allowed' : 'pointer', background: 'transparent', color: '#ccc', fontWeight: 'bold', fontSize: '12px', opacity: actionsLocked ? 0.5 : 1 }} title={actionsLocked ? 'Wait or Cancel active job first' : ''}>✏️ Edit Project</button>}
+                        <button onClick={async () => { await onSaveBible(project, bible); bibleDirty.current = false; }} disabled={busy === 'bible' || !bible || actionsLocked} style={{ padding: '9px 18px', border: 'none', borderRadius: '8px', cursor: (busy === 'bible' || !bible || actionsLocked) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: (busy === 'bible' || actionsLocked) ? 0.6 : 1 }}>
                             {busy === 'bible' ? 'Saving…' : '💾 Save Bible'}
                         </button>
                     </div>
@@ -92,29 +91,11 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                 <p style={{ color: '#888', fontSize: '11px', margin: '6px 0 0' }}>This memory persists across every generation until the project is marked Completed or Deleted — clips never lose consistency.</p>
 
                 {bible && (
+                    <fieldset disabled={actionsLocked || busy === 'bible'} style={{ border: 'none', padding: 0, margin: '12px 0 0', minWidth: 0, opacity: (actionsLocked || busy === 'bible') ? 0.55 : 1 }}>
                     <div style={{ marginTop: '12px' }}>
-                        {/* Character Face Lock */}
-                        <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap', padding: '12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
-                            <div style={{
-                                width: '64px', height: '64px', borderRadius: '50%', overflow: 'hidden', flexShrink: 0,
-                                border: `2px solid ${GOLD}`, background: '#1a1a1f', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '26px'
-                            }}>
-                                {bible.characterFaceUrl ? <img src={bible.characterFaceUrl} alt="char" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '👤'}
-                            </div>
-                            <div style={{ flex: '1 1 220px' }}>
-                                <SparkMediaControls
-                                    sparkBase={sparkBase}
-                                    getToken={getToken}
-                                    faceUrl={bible.characterFaceUrl}
-                                    onFaceUrl={(url) => editBible(prev => ({ ...prev, characterFaceUrl: url }))}
-                                    showVoice={false}
-                                    compact
-                                />
-                                <label style={labelStyle}>CHARACTER NAME</label>
-                                <input style={inputStyle} value={bible.characterName || ''} onChange={e => editBible({ ...bible, characterName: e.target.value })} placeholder="e.g. Priya" />
-                                <label style={labelStyle}>CHARACTER FACE URL (locks face across all scenes)</label>
-                                <input style={inputStyle} value={bible.characterFaceUrl || ''} onChange={e => editBible({ ...bible, characterFaceUrl: e.target.value })} placeholder="https://..." />
-                            </div>
+                        {/* Sprint 1 — legacy single-face fields removed: casting lives in Step 2 (multi-character). */}
+                        <div style={{ padding: '10px 12px', background: 'rgba(201,167,255,0.06)', border: '1px dashed rgba(201,167,255,0.4)', borderRadius: '10px', color: '#c9a7ff', fontSize: '11px', marginBottom: '10px' }}>
+                            👥 Character casting &amp; face locks are managed in <b>Step 2: Cast &amp; Faces</b> (multi-character supported) — the old single Character Name / Face URL fields were removed to avoid conflicts.
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '10px' }}>
@@ -155,6 +136,7 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
                         <label style={labelStyle}>CONTINUITY SUMMARY (story memory across clips)</label>
                         <textarea style={{ ...inputStyle, minHeight: '70px', resize: 'vertical' }} value={bible.continuitySummary || ''} onChange={e => editBible({ ...bible, continuitySummary: e.target.value })} placeholder="e.g. Scene 3 ended with them dancing at golden hour…" />
                     </div>
+                    </fieldset>
                 )}
             </div>
 

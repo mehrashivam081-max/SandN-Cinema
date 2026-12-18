@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { sparkToast } from './SparkToast';
+import { getProjectReadiness, hasVisual } from './sparkReadiness';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 3 Export Studio
@@ -28,14 +29,16 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
     const pollRef = useRef(null);
     const fileRef = useRef(null);
     const wasRendering = useRef(false);
+    const cancellingRef = useRef(false); // Sprint 1 — optimistic cancel guard
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
     const scenes = project?.sceneQueue || [];
-    const hasVisual = (s) => !!(s.imageUrl || s.videoClipUrl);
-    const renderable = scenes.filter(hasVisual).length;
+    // Sprint 1 — shared readiness state machine (visual AND audio = ready).
+    const readiness = getProjectReadiness(scenes);
+    const renderable = readiness.visualCount;
     const aiClips = scenes.filter(s => s.videoClipUrl).length;
     const kenBurnsScenes = scenes.filter(s => s.imageUrl && !s.videoClipUrl).length;
-    const missingImages = scenes.filter(s => !hasVisual(s) && (s.audioUrl || s.voiceover || s.onScreenText));
+    const missingImages = scenes.filter((s, i) => !hasVisual(s) && (s.audioUrl || s.voiceover || s.onScreenText));
     const canExport = isTranslator
         ? !!(project?.translation?.dubbedAudioUrl && (project?.inputMeta?.sourceVideoUrl || project?.inputMeta?.videoUrl))
         : renderable > 0 && missingImages.length === 0;
@@ -71,8 +74,10 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
         }
         wasRendering.current = true;
         pollRef.current = setInterval(async () => {
+            if (cancellingRef.current) return; // Sprint 1 — ignore in-flight polls during cancel
             try {
                 const res = await axios.get(`${sparkBase}/projects/${project._id}/export-status`, { headers: auth() });
+                if (cancellingRef.current) return; // resolved mid-cancel — never resurrect
                 const j = res.data?.data?.exportJob;
                 if (j) {
                     setJob(j);
@@ -110,13 +115,26 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
     };
 
     // Real FFmpeg cancellation — SIGTERM → SIGKILL server-side.
+    // Sprint 1 — fully optimistic: kill the poll FIRST so a late tick can never
+    // flip CANCELLED back to RENDERING, then persist + refresh + unlock.
     const cancelExportJob = async () => {
+        if (cancellingRef.current) return;
+        cancellingRef.current = true;
+        if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
+        setJob(j => ({ ...(j || {}), status: 'CANCELLED', stage: 'Cancelling export…', progress: 0 }));
+        onExportBusy?.(false);
+        setActiveJob?.(prev => (prev?.type === 'export' ? { ...prev, label: 'Cancelling export…' } : prev));
         try {
             await axios.post(`${sparkBase}/projects/${project._id}/export/cancel`, {}, { headers: auth() });
-            sparkToast('🛑 Cancelling export…', 'info');
-            setJob(j => ({ ...(j || {}), status: 'CANCELLED', stage: 'Export cancelled' }));
-            onChanged?.();
-        } catch (e) { sparkToast(e.response?.data?.message || 'Cancel failed', 'error'); }
+            sparkToast('🛑 Export cancelled', 'info');
+        } catch (e) {
+            sparkToast(e.response?.data?.message || 'Cancel failed', 'error');
+        } finally {
+            setJob(j => ({ ...(j || {}), status: 'CANCELLED', stage: 'Export cancelled', progress: 0, errorMessage: '' }));
+            setActiveJob?.(prev => (prev?.type === 'export' ? null : prev));
+            cancellingRef.current = false;
+            await onChanged?.(); // one clean refresh — server already persisted CANCELLED
+        }
     };
 
     const uploadBgm = async (e) => {
@@ -164,7 +182,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
                     {isTranslator
                         ? 'Run the translation pipeline first — you need the source video and a generated dubbed audio track.'
                         : missingImages.length
-                            ? `${missingImages.map(s => `Scene ${s.sceneNumber || '?'}`).join(', ')} missing a visual — render it, pick a Brand Asset (🗂️), upload a keyframe/clip, or Animate AI first.`
+                            ? `⚠ Missing visuals on Scene #${missingImages.map((s, i) => s.sceneNumber || readiness.missingVisualScenes[i] || '?').join(', #')} — generate or upload before exporting.`
                             : 'Render at least one scene before exporting.'}
                 </div>
             )}

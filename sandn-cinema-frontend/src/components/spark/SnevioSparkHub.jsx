@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import SparkSimpleView from './SparkSimpleView';
 import SparkAdvancedView from './SparkAdvancedView';
+import SparkErrorBoundary from './SparkErrorBoundary';
+import { getProjectReadiness } from './sparkReadiness';
 import SparkLaunchKit from './SparkLaunchKit';
 import SparkSceneAssets from './SparkSceneAssets';
 import SparkTranslatorView from './SparkTranslatorView';
@@ -275,11 +277,8 @@ const SparkHub = ({ apiBase, getToken }) => {
         return true;
     });
 
-    const sceneStats = (p) => {
-        const q = p.sceneQueue || [];
-        const ready = q.filter(s => s.imageUrl || s.audioUrl).length;
-        return { ready, total: q.length };
-    };
+    // Sprint 1 — exact readiness: READY = visual AND audio (no more false "4/4").
+    const sceneStats = (p) => getProjectReadiness(p.sceneQueue || []);
 
     // ---------- Render ----------
     const providerBadge = (key) => {
@@ -302,6 +301,7 @@ const SparkHub = ({ apiBase, getToken }) => {
     const iconBtn = { padding: '3px 7px', border: `1px solid ${BORDER}`, borderRadius: '6px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#bbb', fontSize: '11px', lineHeight: 1 };
 
     return (
+        <SparkErrorBoundary>
         <div className="sparkScope" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* ===== Phase 5A: ONE unified sticky job bar — every view, every job ===== */}
             {activeJob && (
@@ -324,8 +324,9 @@ const SparkHub = ({ apiBase, getToken }) => {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
                     <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
                         {[['simple', '🎬 Simple Mode'], ['advanced', '🛠️ Advanced Studio']].map(([k, label]) => (
-                            <button key={k} onClick={() => setViewMode(k)} style={{
-                                padding: '8px 14px', border: 'none', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold',
+                            <button key={k} onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setViewMode(k); }} disabled={jobActive} title={jobActive ? 'Wait or Cancel active job first' : ''} style={{
+                                padding: '8px 14px', border: 'none', cursor: jobActive ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 'bold',
+                                opacity: jobActive ? 0.45 : 1,
                                 background: viewMode === k ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : 'transparent',
                                 color: viewMode === k ? '#0B0B0E' : '#ccc'
                             }}>{label}</button>
@@ -333,8 +334,9 @@ const SparkHub = ({ apiBase, getToken }) => {
                     </div>
                     <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
                         {[['ECO_FREE', '🌱 Free (Eco)'], ['PRO_PAID', '💎 Paid (Pro)']].map(([k, label]) => (
-                            <button key={k} onClick={() => setTier(k)} style={{
-                                padding: '8px 14px', border: 'none', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold',
+                            <button key={k} onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setTier(k); }} disabled={jobActive} title={jobActive ? 'Wait or Cancel active job first' : 'Engine tier for NEW renders — existing assets are preserved'} style={{
+                                padding: '8px 14px', border: 'none', cursor: jobActive ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 'bold',
+                                opacity: jobActive ? 0.45 : 1,
                                 background: tier === k ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : 'transparent',
                                 color: tier === k ? '#0B0B0E' : '#ccc'
                             }}>{label}</button>
@@ -375,17 +377,17 @@ const SparkHub = ({ apiBase, getToken }) => {
                             const stats = sceneStats(p);
                             const gen = genById[p._id];
                             return (
-                                <div key={p._id} onClick={() => setSelected(p)} style={{
-                                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer', marginBottom: '8px', position: 'relative',
+                                <div key={p._id} onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setSelected(p); }} title={jobActive ? 'Wait or Cancel active job first' : ''} style={{
+                                    padding: '10px 12px', borderRadius: '10px', cursor: jobActive ? 'not-allowed' : 'pointer', marginBottom: '8px', position: 'relative', opacity: jobActive ? 0.55 : 1,
                                     background: selected?._id === p._id ? 'rgba(212,175,55,0.12)' : '#0B0B0E',
                                     border: `1px solid ${selected?._id === p._id ? BORDER : 'rgba(255,255,255,0.07)'}`
                                 }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
                                         <div style={{ color: '#fff', fontSize: '13px', fontWeight: 'bold', paddingRight: '58px' }}>{p.title}</div>
                                         <div style={{ display: 'flex', gap: '3px', position: 'absolute', top: '8px', right: '8px' }}>
-                                            <button onClick={(e) => openEdit(p, e)} style={iconBtn} title="Edit project">✏️</button>
-                                            <button onClick={(e) => duplicateProject(p, e)} style={iconBtn} title="Duplicate project">📋</button>
-                                            <button onClick={(e) => { e.stopPropagation(); setModal({ type: 'delete', project: p }); }} style={{ ...iconBtn, color: '#ff9d9d' }} title="Delete project">🗑️</button>
+                                            <button onClick={(e) => openEdit(p, e)} disabled={jobActive} style={{ ...iconBtn, opacity: jobActive ? 0.4 : 1 }} title={jobActive ? 'Wait or Cancel active job first' : 'Edit project'}>✏️</button>
+                                            <button onClick={(e) => duplicateProject(p, e)} disabled={jobActive} style={{ ...iconBtn, opacity: jobActive ? 0.4 : 1 }} title={jobActive ? 'Wait or Cancel active job first' : 'Duplicate project'}>📋</button>
+                                            <button onClick={(e) => { e.stopPropagation(); if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setModal({ type: 'delete', project: p }); }} disabled={jobActive} style={{ ...iconBtn, color: '#ff9d9d', opacity: jobActive ? 0.4 : 1 }} title={jobActive ? 'Wait or Cancel active job first' : 'Delete project'}>🗑️</button>
                                         </div>
                                     </div>
                                     <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '5px', alignItems: 'center' }}>
@@ -398,8 +400,11 @@ const SparkHub = ({ apiBase, getToken }) => {
                                                 <button onClick={(e) => { e.stopPropagation(); cancelGenerate(p); }} style={{ ...iconBtn, padding: '0 5px', fontSize: '9px', marginLeft: '2px' }} title="Cancel generation">✕</button>
                                             </span>
                                         ) : stats.total > 0 ? (
-                                            <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: stats.ready === stats.total ? 'rgba(126,226,168,0.15)' : 'rgba(241,196,15,0.12)', color: stats.ready === stats.total ? '#7ee2a8' : '#f1c40f', fontWeight: 'bold' }}>
-                                                {stats.ready}/{stats.total} {stats.ready === stats.total ? 'Ready' : 'Pending'}
+                                            <span
+                                                title={`${stats.readyCount}/${stats.total} fully ready · ${stats.visualCount} visuals · ${stats.audioCount} audio — green only when EVERY scene has both`}
+                                                style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', background: stats.allReady ? 'rgba(126,226,168,0.15)' : 'rgba(241,196,15,0.12)', color: stats.allReady ? '#7ee2a8' : '#f1c40f' }}
+                                            >
+                                                {stats.readyCount}/{stats.total} Ready
                                             </span>
                                         ) : (
                                             <span style={{ fontSize: '9.5px', padding: '2px 7px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', color: '#888' }}>{p.status}</span>
@@ -431,8 +436,9 @@ const SparkHub = ({ apiBase, getToken }) => {
                                 {selected.mode !== 'VIDEO_TRANSLATOR' && (
                                     <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
                                         {[['step', '🧭 Step-by-Step'], ['all', '⚡ All-in-One']].map(([k, label]) => (
-                                            <button key={k} onClick={() => setLayout(k)} style={{
-                                                padding: '7px 13px', border: 'none', cursor: 'pointer', fontSize: '11.5px', fontWeight: 'bold',
+                                            <button key={k} onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setLayout(k); }} disabled={jobActive} title={jobActive ? 'Wait or Cancel active job first' : ''} style={{
+                                                padding: '7px 13px', border: 'none', cursor: jobActive ? 'not-allowed' : 'pointer', fontSize: '11.5px', fontWeight: 'bold',
+                                                opacity: jobActive ? 0.45 : 1,
                                                 background: layoutMode === k ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : 'transparent',
                                                 color: layoutMode === k ? '#0B0B0E' : '#ccc'
                                             }}>{label}</button>
@@ -545,8 +551,8 @@ const SparkHub = ({ apiBase, getToken }) => {
                     {/* ===== Step navigation ===== */}
                     {layoutMode === 'step' && selected && selected.mode !== 'VIDEO_TRANSLATOR' && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
-                            <button onClick={() => setStep(s => Math.max(0, s - 1))} disabled={step === 0} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: step === 0 ? '#555' : GOLD, cursor: step === 0 ? 'not-allowed' : 'pointer' }}>← Back</button>
-                            <button onClick={() => setStep(s => Math.min(3, s + 1))} disabled={step >= 3} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: step >= 3 ? '#555' : GOLD, cursor: step >= 3 ? 'not-allowed' : 'pointer' }}>Next Step →</button>
+                            <button onClick={() => setStep(s => Math.max(0, s - 1))} disabled={step === 0 || jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: (step === 0 || jobActive) ? '#555' : GOLD, cursor: (step === 0 || jobActive) ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : ''}>← Back</button>
+                            <button onClick={() => setStep(s => Math.min(3, s + 1))} disabled={step >= 3 || jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: (step >= 3 || jobActive) ? '#555' : GOLD, cursor: (step >= 3 || jobActive) ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : ''}>Next Step →</button>
                         </div>
                     )}
                 </div>
@@ -607,6 +613,7 @@ const SparkHub = ({ apiBase, getToken }) => {
             <style>{`@keyframes sparkPulse { from { opacity: .4 } to { opacity: 1 } } @keyframes sparkSpin { to { transform: rotate(360deg) } }`}</style>
             <SparkToast />
         </div>
+        </SparkErrorBoundary>
     );
 };
 

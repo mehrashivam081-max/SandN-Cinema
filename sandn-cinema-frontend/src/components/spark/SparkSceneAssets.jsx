@@ -6,6 +6,8 @@ import SparkCastPanel from './SparkCastPanel';
 import SparkExportPanel from './SparkExportPanel';
 import SparkSceneExternalGuide from './SparkSceneExternalGuide';
 import SparkDirectorPromptBox from './SparkDirectorPromptBox';
+import SparkErrorBoundary from './SparkErrorBoundary';
+import { getProjectReadiness, readinessLabel } from './sparkReadiness';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -342,7 +344,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     useEffect(() => () => { clearTimeout(timerRef.current); }, []);
 
-    const readyCount = scenes.filter(s => s.imageUrl || s.audioUrl).length;
+    // Sprint 1 — exact readiness: READY requires BOTH visual and audio.
+    const readiness = getProjectReadiness(scenes);
     const inputStyle = { width: '100%', padding: '7px 9px', borderRadius: '7px', border: `1px solid ${BORDER}`, background: '#0B0B0E', color: '#eee', fontSize: '12px', boxSizing: 'border-box' };
     const miniBtn = { padding: '6px 9px', border: `1px solid ${BORDER}`, borderRadius: '7px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' };
 
@@ -422,7 +425,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             {showScenes && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
-                    <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🎞️ Scene Assets — {readyCount}/{scenes.length} ready</h3>
+                    <h3 style={{ color: GOLD, margin: 0, fontSize: '16px' }}>🎞️ Scene Assets — {readinessLabel(readiness)}</h3>
                     <p style={{ color: '#888', fontSize: '11px', margin: '4px 0 0' }}>9:16 keyframes + MP3 voiceovers • HF FLUX → Gemini → Pollinations • Edge Neural voices.</p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -480,7 +483,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
             {/* ===== Phase 5B: Cinema Master Director prompt box ===== */}
             {showScenes && (
-                <SparkDirectorPromptBox project={project} sparkBase={sparkBase} getToken={getToken} locked={locked} onChanged={onChanged} setActiveJob={setActiveJob} />
+                <SparkErrorBoundary>
+                    <SparkDirectorPromptBox project={project} sparkBase={sparkBase} getToken={getToken} locked={locked} onChanged={onChanged} setActiveJob={setActiveJob} />
+                </SparkErrorBoundary>
             )}
             {showScenes && message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
 
@@ -580,6 +585,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                 </div>
 
                                 {/* ===== Phase 5B: per-scene 3rd-party guide (tool rec + 4-part workflow) ===== */}
+                                <SparkErrorBoundary>
                                 <SparkSceneExternalGuide
                                     key={`${i}-${s.sceneNumber ?? i}`}
                                     scene={s}
@@ -592,6 +598,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     onUploadExternalImage={uploadExternalImage}
                                     onUploadExternalClip={uploadExternalClip}
                                 />
+                                </SparkErrorBoundary>
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {(s.errorMessage || s.videoErrorMessage) && (
                                     <div>

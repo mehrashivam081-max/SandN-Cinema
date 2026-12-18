@@ -10,7 +10,7 @@ const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES, voicePreview } = require('./sparkMedia');
 const { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
-const { renderReelExport, exportDubbedMp4, cancelExport } = require('./sparkVideoEngine');
+const { renderReelExport, exportDubbedMp4, cancelExport, isExportCancelled } = require('./sparkVideoEngine');
 const { animateScene, animateAllScenes, generateCinemaScene } = require('./sparkVideoAI');
 const { falKeys } = require('./sparkFal');
 
@@ -1048,7 +1048,9 @@ router.post('/projects/:id/director-prompt', async (req, res) => {
         const cfg = sanitizeCinemaConfig(req.body?.cinemaConfig || {}, project.cinemaConfig || {});
         const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
         const { prompt, provider } = await craftMasterDirectorPrompt(project, cfg, tier);
-        if (!prompt) return res.json({ success: false, message: 'Director AI returned an empty prompt — try again.' });
+        if (!prompt || !prompt.trim()) {
+            return res.status(502).json({ success: false, message: 'Director AI returned an empty prompt — all providers produced no usable text. Try again.' });
+        }
         const updated = await SparkProject.findByIdAndUpdate(project._id, {
             $set: {
                 masterDirectorPrompt: prompt,
@@ -1056,7 +1058,14 @@ router.post('/projects/:id/director-prompt', async (req, res) => {
                 directorPromptCastVersion: Number(project.castVersion) || 1
             }
         }, { new: true });
-        res.json({ success: true, message: `Director prompt crafted via ${provider}.`, data: updated });
+        res.json({
+            success: true,
+            message: `Director prompt crafted via ${provider}.`,
+            masterDirectorPrompt: prompt,
+            cinemaConfig: cfg,
+            directorPromptCastVersion: Number(project.castVersion) || 1,
+            data: updated
+        });
     } catch (e) {
         console.error('Spark director-prompt error:', e.message);
         res.status(500).json({ success: false, message: `Failed to craft director prompt: ${e.message}` });
@@ -1172,22 +1181,34 @@ router.post('/projects/:id/export', async (req, res) => {
 
         // Background job — all progress via atomic $set (no VersionError, survives client disconnect).
         setImmediate(async () => {
-            const report = (stage, pct) => setExportJob(project._id, { 'exportJob.stage': stage, 'exportJob.progress': Math.max(0, Math.min(100, Math.round(pct))) }).catch(() => {});
+            // Sprint 1 — never write progress/completion over a CANCELLED job.
+            const report = (stage, pct) => {
+                if (isExportCancelled(project._id)) return Promise.resolve();
+                return setExportJob(project._id, { 'exportJob.stage': stage, 'exportJob.progress': Math.max(0, Math.min(100, Math.round(pct))) }).catch(() => {});
+            };
+            // Conditional terminal write: only lands if the job is still RENDERING
+            // (a cancel that persisted CANCELLED mid-flight can never be overwritten).
+            const writeTerminal = (status, fields) =>
+                SparkProject.findOneAndUpdate(
+                    { _id: project._id, 'exportJob.status': 'RENDERING' },
+                    { $set: { ...fields, 'exportJob.updatedAt': new Date() } }
+                );
             try {
                 const isTranslator = project.mode === 'VIDEO_TRANSLATOR';
                 const result = isTranslator
                     ? await exportDubbedMp4(project, settings, report, req)
                     : await renderReelExport(project, settings, report, req);
-                await setExportJob(project._id, {
+                const wrote = await writeTerminal('READY', {
                     'exportJob.status': 'READY', 'exportJob.progress': 100, 'exportJob.stage': 'Export ready',
                     'exportJob.videoUrl': result.videoUrl, 'exportJob.srtUrl': result.srtUrl || '',
                     'exportJob.durationSec': result.durationSec || 0, 'exportJob.errorMessage': '',
                     'exportJob.captionsBurned': !!result.captionsBurned,
                     'exportJob.captionsNote': result.captionsNote || ''
                 });
-                console.log(`🎬 Spark export READY for project ${project._id} (${result.resolution || 'source'})`);
+                if (wrote) console.log(`🎬 Spark export READY for project ${project._id} (${result.resolution || 'source'})`);
+                else console.log(`🛑 Spark export READY-write skipped (already CANCELLED) for project ${project._id}`);
             } catch (e) {
-                if (e.cancelled) {
+                if (e.cancelled || isExportCancelled(project._id)) {
                     console.log(`🛑 Spark export CANCELLED for project ${project._id}`);
                     await setExportJob(project._id, {
                         'exportJob.status': 'CANCELLED', 'exportJob.stage': 'Export cancelled',
@@ -1195,7 +1216,7 @@ router.post('/projects/:id/export', async (req, res) => {
                     }).catch(() => {});
                 } else {
                     console.error('Spark export job failed:', e.message);
-                    await setExportJob(project._id, {
+                    await writeTerminal('FAILED', {
                         'exportJob.status': 'FAILED', 'exportJob.stage': 'Export failed',
                         'exportJob.errorMessage': String(e.message || e).slice(0, 600)
                     }).catch(() => {});
@@ -1217,10 +1238,15 @@ router.post('/projects/:id/export/cancel', async (req, res) => {
         const project = await findProjectOr404(req, res); if (!project) return;
         const wasActive = project.exportJob?.status === 'RENDERING';
         const signaled = cancelExport(project._id);
-        if (signaled) {
-            await setExportJob(project._id, { 'exportJob.status': 'CANCELLED', 'exportJob.stage': 'Export cancelled', 'exportJob.errorMessage': '' });
+        // Sprint 1 — persist CANCELLED IMMEDIATELY (before responding) whenever a job
+        // was rendering, even if the ffmpeg child already exited between ticks.
+        if (wasActive || signaled) {
+            await setExportJob(project._id, {
+                'exportJob.status': 'CANCELLED', 'exportJob.progress': 0,
+                'exportJob.stage': 'Export cancelled', 'exportJob.errorMessage': ''
+            });
         }
-        res.json({ success: true, message: signaled ? 'Export cancelled.' : (wasActive ? 'Cancel signal sent.' : 'No active export to cancel.') });
+        res.json({ success: true, status: 'CANCELLED', message: signaled ? 'Export cancelled.' : (wasActive ? 'Cancel signal sent.' : 'No active export to cancel.') });
     } catch (e) {
         console.error('Spark export-cancel error:', e.message);
         res.status(500).json({ success: false, message: 'Failed to cancel export.' });

@@ -296,8 +296,8 @@ const runSparkPipeline = async (project) => {
     const rawChars = Array.isArray(criticJson.characters) && criticJson.characters.length
         ? criticJson.characters
         : options.map(o => o.characters).find(a => Array.isArray(a) && a.length) || [];
-    const characters = normalizeCharacters(rawChars);
-    sceneQueue.forEach(s => { s.characterKeys = normalizeCharacterKeys(s.characterKeys, characters); });
+    const { characters, keyMap: castKeyMap } = expandConjunctionCharacters(normalizeCharacters(rawChars));
+    sceneQueue.forEach(s => { s.characterKeys = normalizeCharacterKeys(remapSplitKeys(s.characterKeys, castKeyMap), characters); });
 
     return {
         auditSummary: criticJson.auditSummary || writerJson.auditSummary || '',
@@ -340,6 +340,35 @@ const normalizeCharacterKeys = (keys, characters = []) => {
         .slice(0, 4);
 };
 
+// Sprint 1 — "1 person = 1 cast card" safeguard.
+// If the AI still merges two people into one name ("Aarav and Meera", "Bride & Groom"),
+// split it deterministically into separate character entries so each gets its own face slot.
+const CONJUNCTION_SPLIT_RE = /\s+(?:and|&|\+)\s+/i;
+const expandConjunctionCharacters = (chars) => {
+    const out = [];
+    const keyMap = {}; // oldKey -> [newKeys]
+    const list = Array.isArray(chars) ? chars : [];
+    const usedKeys = new Set(list.map(c => c?.key).filter(Boolean)); // pre-register so splits never collide
+    list.forEach(c => {
+        const parts = String(c?.name || '').split(CONJUNCTION_SPLIT_RE).map(s => s.trim()).filter(Boolean);
+        if (parts.length < 2 || parts.some(p => p.length < 2)) { out.push(c); return; }
+        const made = parts.map((p, i) => {
+            let key = slugifyKey(p, `${c.key || 'char'}_${i + 1}`);
+            let n = 2;
+            while (usedKeys.has(key)) key = `${slugifyKey(p, 'char')}_${n++}`;
+            usedKeys.add(key);
+            return { ...c, key, name: clip(p, 120) };
+        });
+        keyMap[c.key] = made.map(m => m.key);
+        out.push(...made);
+    });
+    return { characters: out.slice(0, 8), keyMap };
+};
+
+// Remap raw scene characterKeys through the split map BEFORE slug/validation.
+const remapSplitKeys = (keys, keyMap = {}) =>
+    (Array.isArray(keys) ? keys : []).flatMap(k => keyMap[slugifyKey(k, '')] || [k]);
+
 /**
  * Phase 4.5 — auto-detect cast for an EXISTING project (older scripts / manual edits).
  * 100% free: uses the existing Gemini/Groq chat failover. Returns
@@ -375,18 +404,20 @@ Return STRICT JSON only:
   "characters": [{"key":"snake_case_id","name":"Display Name","role":"MAIN|SUPPORTING","appearanceDesc":"ONE concise visual anchor: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent everywhere"}],
   "sceneCast": [{"sceneNumber":1,"characterKeys":["key1","key2"]}]
 }
-Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY scene (use [] for scenes with no people); characterKeys must match your characters keys. Reuse existing character keys/names whenever the same person/role appears (e.g., do NOT create 'Couple Woman' if 'Client Bride' already exists). Only add a brand-new character if genuinely distinct.`;
+Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY scene (use [] for scenes with no people); characterKeys must match your characters keys. Reuse existing character keys/names whenever the same person/role appears (e.g., do NOT create 'Couple Woman' if 'Client Bride' already exists). Only add a brand-new character if genuinely distinct.
+STRICT: 1 person = 1 separate character entry. NEVER combine two people into one entry (e.g., NEVER output 'Aarav and Meera', 'Bride & Groom', or 'Couple' as a single character — always split into 'Aarav' and 'Meera' separately).`;
 
     const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE',
         'You are a precise JSON-only casting assistant for video production. Respond with STRICT valid JSON only — no markdown, no commentary.',
         prompt);
     const data = parseJsonSafe(res.data);
 
-    const characters = normalizeCharacters(data.characters);
+    const { characters: splitChars, keyMap } = expandConjunctionCharacters(normalizeCharacters(data.characters));
+    const characters = splitChars;
     const byScene = {};
     (Array.isArray(data.sceneCast) ? data.sceneCast : []).forEach(sc => {
         const n = Number(sc?.sceneNumber);
-        if (n >= 1) byScene[n - 1] = normalizeCharacterKeys(sc.characterKeys, characters);
+        if (n >= 1) byScene[n - 1] = normalizeCharacterKeys(remapSplitKeys(sc.characterKeys, keyMap), characters);
     });
     const sceneCharacterMap = (project.sceneQueue || []).map((_, i) => byScene[i] || []);
     return { characters, sceneCharacterMap };
@@ -438,8 +469,20 @@ A ${cfg.durationSec}-second 9:16 scene on ${cfg.filmLook} in <exact setting & ti
 Rules: dialogue in ${cfg.languageAccent}; concise natural lines; describe micro-actions (eye line, breath, hands, fabric movement); NO readable text/screens/UI; single continuous cinematic language matching ${cfg.filmLook}. Output the prompt text only.`;
 
     const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE', DIRECTOR_SYSTEM, prompt);
-    const text = String(res.data || '').replace(/```[a-z]*|```/gi, '').trim();
-    return { prompt: text.slice(0, 6000), provider: res.provider };
+    // Sprint 1 — models sometimes wrap the prompt in markdown fences or a JSON envelope
+    // ({"prompt": "..."} / {"text": "..."}). Unwrap all of it; return '' if nothing usable.
+    let raw = String(res.data || '');
+    const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) raw = fence[1];
+    raw = raw.trim();
+    if (raw.startsWith('{')) {
+        const parsed = parseJsonSafe(raw);
+        if (parsed && typeof parsed === 'object') {
+            raw = String(parsed.prompt || parsed.text || parsed.output || parsed.directorPrompt || '');
+        }
+    }
+    raw = raw.replace(/```[a-z]*|```/gi, '').trim();
+    return { prompt: raw.slice(0, 6000), provider: res.provider };
 };
 
-module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, craftMasterDirectorPrompt, SNEVIO_CONTEXT, GUARDRAILS };
+module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, expandConjunctionCharacters, craftMasterDirectorPrompt, SNEVIO_CONTEXT, GUARDRAILS };

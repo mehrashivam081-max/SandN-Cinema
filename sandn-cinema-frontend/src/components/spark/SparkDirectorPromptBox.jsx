@@ -20,6 +20,7 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
     const [busy, setBusy] = useState(''); // 'craft' | 'save' | 'cinema' | ''
     const [job, setJob] = useState(null);  // cinemaVideoJob snapshot
     const [blueprints, setBlueprints] = useState([]);
+    const [errMsg, setErrMsg] = useState(''); // Sprint 1 — visible inline error, never silent
     const pollRef = useRef(null);
     const promptDirty = useRef(false); // unsaved textarea edits — never wiped by background refreshes
     const isPro = project?.tier === 'PRO_PAID';
@@ -101,30 +102,39 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
         try {
             await axios.put(`${sparkBase}/projects/${project._id}/director-prompt`, { cinemaConfig: next }, { headers: auth() });
             await onChanged?.();
-        } catch (e) { sparkToast(e.response?.data?.message || 'Config save failed', 'error'); }
+        } catch (e) { setErrMsg(e.response?.data?.message || 'Config save failed'); sparkToast(e.response?.data?.message || 'Config save failed', 'error'); }
     };
 
     const craft = async () => {
-        setBusy('craft');
+        setBusy('craft'); setErrMsg('');
+        promptDirty.current = false; // Sprint 1 — fresh craft always wins over local draft
         try {
             const res = await axios.post(`${sparkBase}/projects/${project._id}/director-prompt`, { cinemaConfig: cfg }, { headers: auth() });
-            if (res.data.success) {
-                setPrompt(res.data.data?.masterDirectorPrompt || '');
+            // Populate the textarea DIRECTLY from the response — never rely on a parent refetch.
+            const crafted = res.data?.masterDirectorPrompt || res.data?.data?.masterDirectorPrompt || res.data?.project?.masterDirectorPrompt || '';
+            if (res.data?.success && crafted.trim()) {
+                setPrompt(crafted);
                 promptDirty.current = false;
                 sparkToast('✨ Director prompt crafted (Free)', 'success');
                 await onChanged?.();
-            } else sparkToast(res.data.message || 'Craft failed', 'error');
-        } catch (e) { sparkToast(e.response?.data?.message || 'Craft failed', 'error'); }
+            } else {
+                setErrMsg(res.data?.message || 'Director AI returned an empty prompt — try again.');
+                sparkToast(res.data?.message || 'Craft failed', 'error');
+            }
+        } catch (e) {
+            setErrMsg(e.response?.data?.message || e.message || 'Craft request failed');
+            sparkToast(e.response?.data?.message || 'Craft failed', 'error');
+        }
         finally { setBusy(''); }
     };
 
     const savePrompt = async () => {
-        setBusy('save');
+        setBusy('save'); setErrMsg('');
         try {
             const res = await axios.put(`${sparkBase}/projects/${project._id}/director-prompt`, { masterDirectorPrompt: prompt, cinemaConfig: cfg }, { headers: auth() });
             if (res.data.success) { sparkToast('💾 Director prompt saved', 'success'); promptDirty.current = false; await onChanged?.(); }
-            else sparkToast(res.data.message || 'Save failed', 'error');
-        } catch (e) { sparkToast(e.response?.data?.message || 'Save failed', 'error'); }
+            else { setErrMsg(res.data.message || 'Save failed'); sparkToast(res.data.message || 'Save failed', 'error'); }
+        } catch (e) { setErrMsg(e.response?.data?.message || 'Save failed'); sparkToast(e.response?.data?.message || 'Save failed', 'error'); }
         finally { setBusy(''); }
     };
 
@@ -153,14 +163,17 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
             const res = await axios.post(`${sparkBase}/projects/${project._id}/generate-cinema`, {}, { headers: auth() });
             if (res.data.success) {
                 sparkToast('🎬 Cinema render started — polling…', 'success');
+                setErrMsg('');
                 await onChanged?.();
             } else {
+                setErrMsg(res.data.message || 'Cinema render failed to start');
                 sparkToast(res.data.message || 'Cinema render failed to start', 'error');
-                setActiveJob?.(null);
+                setActiveJob?.(prev => (prev?.type === 'cinema' ? null : prev));
             }
         } catch (e) {
+            setErrMsg(e.response?.data?.message || 'Cinema render failed');
             sparkToast(e.response?.data?.message || 'Cinema render failed', 'error');
-            setActiveJob?.(null);
+            setActiveJob?.(prev => (prev?.type === 'cinema' ? null : prev));
         } finally { setBusy(''); }
     };
 
@@ -203,6 +216,13 @@ const SparkDirectorPromptBox = ({ project, sparkBase, getToken, locked, onChange
                     </select>
                 </label>
             </div>
+
+            {/* Sprint 1 — visible inline error banner (never fail silently) */}
+            {errMsg && (
+                <div style={{ marginTop: '8px', padding: '8px 11px', background: 'rgba(255,107,107,0.09)', border: '1px solid rgba(255,107,107,0.4)', borderRadius: '8px', color: '#ff9d9d', fontSize: '11px', fontWeight: 'bold', lineHeight: 1.5 }}>
+                    ⚠ {errMsg}
+                </div>
+            )}
 
             {/* Editable master prompt */}
             <textarea

@@ -32,9 +32,13 @@ const SparkSceneExternalGuide = ({ scene, sceneIndex, blueprint, sparkBase, getT
     useEffect(() => { setConfirmed(false); }, [scene?.imageUrl, scene?.videoClipUrl]);
 
     if (!scene) return null;
-    const bp = blueprint || {};
-    const chars = bp.taggedCharacters || [];
-    const rec = bp.recommendation || {};
+    // Sprint 1 — defensive reads: blueprint may be missing/partial while loading.
+    const bp = (blueprint && typeof blueprint === 'object') ? blueprint : {};
+    const chars = Array.isArray(bp.taggedCharacters) ? bp.taggedCharacters : [];
+    const rec = (bp.recommendation && typeof bp.recommendation === 'object') ? bp.recommendation : {};
+    const bestExternal = Array.isArray(rec.bestExternal) ? rec.bestExternal : [];
+    const imagePrompt = String(bp.sameFaceImagePrompt || bp.finalImagePrompt || scene.visualPrompt || 'No prompt available.');
+    const videoPrompt = String(bp.videoMotionPrompt || scene.motionPrompt || 'No motion prompt available.');
     const toneCls = TONE_CLS[rec.tone] || 'spark-hl-pro';
 
     const markDone = () => {
@@ -142,10 +146,10 @@ const SparkSceneExternalGuide = ({ scene, sceneIndex, blueprint, sparkBase, getT
                                 <span style={{ fontSize: '11px', color: '#f5d97a', fontWeight: 'bold' }}>🖼️ Step 2 — Same-Face Image Prompt</span>
                                 <span className="spark-tool-chip">9:16 Vertical</span>
                             </div>
-                            <div className="spark-prompt-block">{bp.sameFaceImagePrompt || bp.finalImagePrompt || 'No prompt available.'}</div>
+                            <div className="spark-prompt-block">{imagePrompt}</div>
                             <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
-                                <button onClick={() => copyText(bp.sameFaceImagePrompt || bp.finalImagePrompt, 'Image Prompt')} disabled={locked} style={{ ...btnStyle, color: GOLD }}>📋 Copy Image Prompt</button>
-                                {(rec.bestExternal || []).map(t => <span key={t} className="spark-tool-chip">{t}</span>)}
+                                <button onClick={() => copyText(bp.sameFaceImagePrompt || bp.finalImagePrompt || scene.visualPrompt, 'Image Prompt')} disabled={locked} style={{ ...btnStyle, color: GOLD }}>📋 Copy Image Prompt</button>
+                                {bestExternal.map(t => <span key={t} className="spark-tool-chip">{t}</span>)}
                             </div>
                             {rec.reason && <p style={{ color: '#999', fontSize: '10px', margin: 0 }}>{rec.reason}</p>}
                         </div>
@@ -155,9 +159,9 @@ const SparkSceneExternalGuide = ({ scene, sceneIndex, blueprint, sparkBase, getT
                     {part === 2 && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                             <span style={{ fontSize: '11px', color: '#7ec8ff', fontWeight: 'bold' }}>🎬 Step 3 — 5s Motion / Video Prompt & Voice (Optional)</span>
-                            <div className="spark-prompt-block">{bp.videoMotionPrompt || 'No motion prompt available.'}</div>
+                            <div className="spark-prompt-block">{videoPrompt}</div>
                             <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                                <button onClick={() => copyText(bp.videoMotionPrompt, 'Video Prompt')} disabled={locked} style={{ ...btnStyle, color: '#7ec8ff' }}>📋 Copy Video Prompt</button>
+                                <button onClick={() => copyText(bp.videoMotionPrompt || scene.motionPrompt, 'Video Prompt')} disabled={locked} style={{ ...btnStyle, color: '#7ec8ff' }}>📋 Copy Video Prompt</button>
                                 {(scene.audioUrl || bp.audioUrl) && (
                                     <a href={scene.audioUrl || bp.audioUrl} download={`spark-voiceover-${(scene.sceneNumber || sceneIndex + 1)}.mp3`} style={{ ...btnStyle, textDecoration: 'none' }} title="Download voiceover MP3">⬇ Download Voice MP3</a>
                                 )}
