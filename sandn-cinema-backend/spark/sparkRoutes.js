@@ -1167,6 +1167,7 @@ router.post('/projects/:id/export', async (req, res) => {
             kenBurns: body.kenBurns !== false,
             captions: !!body.captions,
             captionPosition: body.captionPosition === 'center' ? 'center' : 'bottom',
+            captionSource: body.captionSource === 'TITLE' ? 'TITLE' : 'VOICEOVER', // Sprint 2
             bgmUrl: cleanStr(body.bgmUrl, 1000),
             bgmVolume: Math.min(0.6, Math.max(0.02, Number(body.bgmVolume) || 0.15)),
             transitions: body.transitions !== false // subtle 0.25s fades between scenes (default ON)
@@ -1176,7 +1177,8 @@ router.post('/projects/:id/export', async (req, res) => {
             'exportJob.status': 'RENDERING', 'exportJob.progress': 0,
             'exportJob.stage': 'Starting export…', 'exportJob.videoUrl': '', 'exportJob.srtUrl': '',
             'exportJob.durationSec': 0, 'exportJob.settings': settings, 'exportJob.errorMessage': '',
-            'exportJob.captionsBurned': false, 'exportJob.captionsNote': ''
+            'exportJob.captionsBurned': false, 'exportJob.captionsNote': '',
+            'exportJob.captionSource': settings.captionSource || 'VOICEOVER'
         });
 
         // Background job — all progress via atomic $set (no VersionError, survives client disconnect).

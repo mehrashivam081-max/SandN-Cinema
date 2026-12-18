@@ -132,6 +132,7 @@ const sparkProjectSchema = new mongoose.Schema({
         errorMessage: { type: String, default: '' },
         captionsBurned: { type: Boolean, default: false },
         captionsNote: { type: String, default: '' },
+        captionSource: { type: String, enum: ['VOICEOVER', 'TITLE'], default: 'VOICEOVER' },
         updatedAt: { type: Date, default: null }
     },
 

@@ -19,6 +19,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
         transitions: true,
         captions: true,
         captionPosition: 'bottom',
+        captionSource: 'VOICEOVER', // Sprint 2 — 'VOICEOVER' subtitles (default) | 'TITLE' scene headlines
         bgmUrl: '',
         bgmVolume: 0.15
     });
@@ -199,6 +200,17 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
                             <option value="bottom">Bottom</option>
                             <option value="center">Center</option>
                         </select>
+                    )}
+                    {settings.captions && (
+                        <div style={{ display: 'inline-flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '8px', overflow: 'hidden' }} title="What text gets burned into the MP4 as captions">
+                            {[['VOICEOVER', '🎙️ Voiceover Subtitles'], ['TITLE', '🏷️ Scene Titles']].map(([k, label]) => (
+                                <button key={k} onClick={() => setSettings(s => ({ ...s, captionSource: k }))} style={{
+                                    padding: '7px 11px', border: 'none', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap',
+                                    background: settings.captionSource === k ? 'rgba(212,175,55,0.18)' : 'transparent',
+                                    color: settings.captionSource === k ? GOLD : '#999'
+                                }}>{label}</button>
+                            ))}
+                        </div>
                     )}
                     <select value={settings.resolution} onChange={e => setSettings(s => ({ ...s, resolution: e.target.value }))} style={selectStyle}>
                         <option value="auto">⚡ Auto (Eco 720p / Pro 1080p)</option>

@@ -170,7 +170,10 @@ const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outP
     const capFile = path.join(tmpDir, `cap-${idx}.txt`);
     const assFile = path.join(tmpDir, `cap-${idx}.ass`);
     const fontSize = Math.max(18, Math.round(H * 0.042));
-    const yExpr = captionPosition === 'center' ? 'y=(h-text_h)/2' : `y=h-text_h-${Math.round(H * 0.09)}`;
+    // Sprint 2 — raise burned captions into the Reel/Shorts safe zone (~16% above bottom)
+    // so player controls + Instagram UI chrome never cover the text.
+    const SAFE_BOTTOM = Math.round(H * 0.16);
+    const yExpr = captionPosition === 'center' ? 'y=(h-text_h)/2' : `y=h-text_h-${SAFE_BOTTOM}`;
 
     const drawtextVf = () => {
         fs.writeFileSync(capFile, String(captionText).slice(0, 140), 'utf8');
@@ -182,7 +185,7 @@ const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outP
     // Styled .ass — bold white on semi-transparent dark box, bottom/center safe area.
     const writeAss = () => {
         const align = captionPosition === 'center' ? 5 : 2; // ASS: 5=center, 2=bottom-center
-        const marginV = captionPosition === 'center' ? Math.round(H * 0.42) : Math.round(H * 0.09);
+        const marginV = captionPosition === 'center' ? Math.round(H * 0.42) : SAFE_BOTTOM;
         const esc = String(captionText).slice(0, 140).replace(/\\/g, '\\\\').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\n/g, ' ');
         const ass = `[Script Info]\nTitle: Spark caption\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nScaledBorderAndShadow: yes\n\n` +
             `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
@@ -246,15 +249,35 @@ const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outP
     return { clipPath: outPath, captionsBurned: false, captionsNote: 'caption filters unavailable on this ffmpeg build' };
 };
 
-const captionTextFor = (scene) => {
-    const t = String(scene.onScreenText || '').trim();
-    if (t) return t;
-    const v = String(scene.voiceover || '').trim();
-    if (!v) return '';
-    return v.length > 90 ? `${v.slice(0, 87)}…` : v;
+// Sprint 2 — word-wrap caption text into crisp readable lines (max 3 lines).
+const wrapCaption = (text, maxChars = 34, maxLines = 3) => {
+    const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    if (!words.length) return '';
+    const lines = [];
+    let cur = '';
+    for (const w of words) {
+        const next = cur ? `${cur} ${w}` : w;
+        if (next.length <= maxChars || !cur) { cur = next; continue; }
+        lines.push(cur); cur = w;
+        if (lines.length === maxLines) break;
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    else if (lines.length === maxLines && cur) lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, maxChars - 1)}…`;
+    return lines.join('\n').slice(0, 220);
 };
 
-const buildSrt = (scenes, durations) => {
+// Sprint 2 — captionSource: 'VOICEOVER' (default, spoken dialogue) vs 'TITLE' (scene headline).
+const captionTextFor = (scene, captionSource = 'VOICEOVER') => {
+    const vo = String(scene.voiceover || '').trim();
+    const title = String(scene.onScreenText || '').trim();
+    const raw = captionSource === 'TITLE'
+        ? (title || vo)
+        : (vo || title);
+    if (!raw) return '';
+    return wrapCaption(raw);
+};
+
+const buildSrt = (scenes, durations, captionSource = 'VOICEOVER') => {
     const pad = (n) => String(n).padStart(2, '0');
     const t = (sec) => {
         const ms = Math.max(0, Math.round((Number(sec) || 0) * 1000));
@@ -264,7 +287,7 @@ const buildSrt = (scenes, durations) => {
     const blocks = [];
     scenes.forEach((s, i) => {
         const dur = durations[i] || Number(s.durationSec) || 4;
-        const text = captionTextFor(s);
+        const text = captionTextFor(s, captionSource).replace(/\n/g, ' ');
         if (text) blocks.push(`${blocks.length + 1}\n${t(cursor)} --> ${t(cursor + dur)}\n${text}\n`);
         cursor += dur;
     });
@@ -335,7 +358,7 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
             const outPath = path.join(tmpDir, `clip-${i}.mp4`);
             const res = await renderSceneClip({
                 imgPath: it.imgPath, clipPath: it.clipPath, audioPath: it.audioPath,
-                captionText: settings.captions ? captionTextFor(it.s) : '',
+                captionText: settings.captions ? captionTextFor(it.s, settings.captionSource) : '',
                 outPath, W, H, fps, durationSec: it.dur,
                 kenBurns: settings.kenBurns !== false,
                 captions: !!settings.captions,
@@ -372,7 +395,7 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
 
         // 5) SRT captions (always generated from scene timings)
         const durations = items.map(it => it.dur);
-        const srt = buildSrt(items.map(it => it.s), durations);
+        const srt = buildSrt(items.map(it => it.s), durations, settings.captionSource);
 
         // 6) Upload MP4 + SRT permanently to S3 spark/exports/
         onProgress('Uploading to S3…', 92);

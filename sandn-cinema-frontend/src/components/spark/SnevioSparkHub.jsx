@@ -36,6 +36,7 @@ const SparkHub = ({ apiBase, getToken }) => {
     const [search, setSearch] = useState('');
     const [modeFilter, setModeFilter] = useState('ALL');
     const [collapsed, setCollapsed] = useState(false);
+    const [apiOpen, setApiOpen] = useState(false);          // Sprint 2 — slim Bar 1 API status pill details
     const [modal, setModal] = useState(null);             // { type: 'edit'|'delete', project }
     const [editForm, setEditForm] = useState(null);
     // Phase 4.5B — project layout: 'step' (guided 4-step) | 'all' (all-in-one), persisted
@@ -332,19 +333,31 @@ const SparkHub = ({ apiBase, getToken }) => {
                             }}>{label}</button>
                         ))}
                     </div>
-                    <div style={{ display: 'flex', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
-                        {[['ECO_FREE', '🌱 Free (Eco)'], ['PRO_PAID', '💎 Paid (Pro)']].map(([k, label]) => (
-                            <button key={k} onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } setTier(k); }} disabled={jobActive} title={jobActive ? 'Wait or Cancel active job first' : 'Engine tier for NEW renders — existing assets are preserved'} style={{
-                                padding: '8px 14px', border: 'none', cursor: jobActive ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 'bold',
-                                opacity: jobActive ? 0.45 : 1,
-                                background: tier === k ? 'linear-gradient(135deg,#D4AF37,#b8912f)' : 'transparent',
-                                color: tier === k ? '#0B0B0E' : '#ccc'
-                            }}>{label}</button>
-                        ))}
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                        {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}{providerBadge('fal')}
-                    </div>
+                    {/* Sprint 2 — compact API status pill (tier switching lives in the project toolbar only) */}
+                    {(() => {
+                        const total = providers ? Object.keys(providers).length : 0;
+                        const ready = providers ? Object.values(providers).filter(p => p?.configured).length : 0;
+                        const allOk = providers && total > 0 && ready === total;
+                        const someOk = ready > 0;
+                        return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
+                                <button onClick={() => setApiOpen(o => !o)} style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '20px', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold',
+                                    border: `1px solid ${allOk ? 'rgba(126,226,168,0.4)' : someOk ? 'rgba(241,196,15,0.4)' : 'rgba(255,255,255,0.15)'}`,
+                                    background: allOk ? 'rgba(126,226,168,0.08)' : someOk ? 'rgba(241,196,15,0.08)' : 'rgba(255,255,255,0.04)',
+                                    color: allOk ? '#7ee2a8' : someOk ? '#f1c40f' : '#888'
+                                }} title="AI provider status — click for details">
+                                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: allOk ? '#7ee2a8' : someOk ? '#f1c40f' : '#666' }} />
+                                    {providers ? `API ${ready}/${total} ready` : 'API …'} {apiOpen ? '▴' : '▾'}
+                                </button>
+                                {apiOpen && (
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                        {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}{providerBadge('fal')}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
                 </div>
             </div>
 
@@ -422,7 +435,9 @@ const SparkHub = ({ apiBase, getToken }) => {
                         <>
                             {/* ===== Phase 4.5B: Project tier bar + view switcher ===== */}
                             <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '14px', padding: '12px 16px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 }}>
+                                    <span style={{ color: '#fff', fontWeight: 'bold', fontSize: '13px', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={selected.title}>{selected.title}</span>
+                                    <span style={{ color: '#555', fontSize: '12px' }}>•</span>
                                     {selected.tier === 'PRO_PAID' ? (
                                         <span style={{ fontSize: '12px', fontWeight: 'bold', color: GOLD, background: 'rgba(212,175,55,0.15)', border: `1px solid ${BORDER}`, padding: '5px 12px', borderRadius: '20px' }}>💎 Running on Paid (Pro)</span>
                                     ) : (
@@ -540,11 +555,11 @@ const SparkHub = ({ apiBase, getToken }) => {
 
                             {/* ===== Scene assets — cast / scenes+voice / export focus ===== */}
                             {showSceneAssets && (
-                                <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} onExportBusy={setExportBusy} exportBusy={exportBusy} focus={sceneFocus} jobLocked={jobActive} activeJob={activeJob} setActiveJob={setActiveJob} />
+                                <SparkSceneAssets project={selected} sparkBase={sparkBase} getToken={getToken} onChanged={loadProjects} onBusyChange={setRenderBusy} onExportBusy={setExportBusy} exportBusy={exportBusy} focus={sceneFocus} jobLocked={jobActive} activeJob={activeJob} setActiveJob={setActiveJob} onGoToStep4={() => setStep(3)} />
                             )}
 
                             {/* ===== Launch Kit (step 4 / all-in-one) ===== */}
-                            {showStep('export') && !isTranslator && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} />}
+                            {showStep('export') && !isTranslator && selected?.options?.length > 0 && <SparkLaunchKit options={selected.options} approvedOptionId={selected.approvedOptionId} />}
                         </>);
                     })()}
 
@@ -552,7 +567,11 @@ const SparkHub = ({ apiBase, getToken }) => {
                     {layoutMode === 'step' && selected && selected.mode !== 'VIDEO_TRANSLATOR' && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
                             <button onClick={() => setStep(s => Math.max(0, s - 1))} disabled={step === 0 || jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: (step === 0 || jobActive) ? '#555' : GOLD, cursor: (step === 0 || jobActive) ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : ''}>← Back</button>
-                            <button onClick={() => setStep(s => Math.min(3, s + 1))} disabled={step >= 3 || jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: (step >= 3 || jobActive) ? '#555' : GOLD, cursor: (step >= 3 || jobActive) ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : ''}>Next Step →</button>
+                            {step >= 3 ? (
+                                <button onClick={handleNewProject} disabled={jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: jobActive ? '#555' : '#7ee2a8', borderColor: 'rgba(126,226,168,0.45)', cursor: jobActive ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : 'Return to the project list — your work is saved'}>✓ Done — Back to Projects</button>
+                            ) : (
+                                <button onClick={() => setStep(s => Math.min(3, s + 1))} disabled={jobActive} style={{ ...iconBtn, padding: '9px 18px', fontSize: '12px', fontWeight: 'bold', color: jobActive ? '#555' : GOLD, cursor: jobActive ? 'not-allowed' : 'pointer' }} title={jobActive ? 'Wait or Cancel active job first' : ''}>Next Step →</button>
+                            )}
                         </div>
                     )}
                 </div>

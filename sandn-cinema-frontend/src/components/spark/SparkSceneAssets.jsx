@@ -4,7 +4,7 @@ import SparkVoicePicker from './SparkVoicePicker';
 import SparkBrandAssetsModal from './SparkBrandAssetsModal';
 import SparkCastPanel from './SparkCastPanel';
 import SparkExportPanel from './SparkExportPanel';
-import SparkSceneExternalGuide from './SparkSceneExternalGuide';
+import SparkSceneExternalGuide, { SparkExternalGuideDrawer } from './SparkSceneExternalGuide';
 import SparkDirectorPromptBox from './SparkDirectorPromptBox';
 import SparkErrorBoundary from './SparkErrorBoundary';
 import { getProjectReadiness, readinessLabel } from './sparkReadiness';
@@ -26,7 +26,7 @@ const blankScene = (n) => ({
     audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
 });
 
-const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange, onExportBusy, exportBusy = false, focus = 'all', jobLocked = false, activeJob = null, setActiveJob }) => {
+const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange, onExportBusy, exportBusy = false, focus = 'all', jobLocked = false, activeJob = null, setActiveJob, onGoToStep4 }) => {
     const [busy, setBusy] = useState({});
     const [message, setMessage] = useState('');
     const [voiceOpts, setVoiceOpts] = useState({ voice: '', rate: 0, pitch: 0 });
@@ -39,7 +39,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [animSet, setAnimSet] = useState({});           // sceneIdx -> true while AI video generating
     const [animateAllBusy, setAnimateAllBusy] = useState(false);
     const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
-    const [moreOpen, setMoreOpen] = useState(null);       // sceneIdx with ⋯ dropdown open
+    const [cardMenu, setCardMenu] = useState(null);       // `${idx}:replace` | `${idx}:more` popover
+    const [guideIdx, setGuideIdx] = useState(null);       // Sprint 2 — shared 3rd-party slide-over drawer scene
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
     const [editingIdx, setEditingIdx] = useState(null);
     const [draft, setDraft] = useState(null);
@@ -344,10 +345,27 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     useEffect(() => () => { clearTimeout(timerRef.current); }, []);
 
+    // Sprint 2 — close card popovers on outside click / Esc.
+    useEffect(() => {
+        if (!cardMenu) return;
+        const onDown = (e) => { if (!e.target?.closest?.('.spark-popover, [data-spark-menu]')) setCardMenu(null); };
+        const onKey = (e) => { if (e.key === 'Escape') setCardMenu(null); };
+        document.addEventListener('mousedown', onDown);
+        window.addEventListener('keydown', onKey);
+        return () => { document.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+    }, [cardMenu]);
+
+    // Keep the drawer index valid if scenes are deleted/reordered while open.
+    useEffect(() => {
+        if (guideIdx !== null && guideIdx >= scenes.length) setGuideIdx(null);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [scenes.length, guideIdx]);
+
     // Sprint 1 — exact readiness: READY requires BOTH visual and audio.
     const readiness = getProjectReadiness(scenes);
     const inputStyle = { width: '100%', padding: '7px 9px', borderRadius: '7px', border: `1px solid ${BORDER}`, background: '#0B0B0E', color: '#eee', fontSize: '12px', boxSizing: 'border-box' };
     const miniBtn = { padding: '6px 9px', border: `1px solid ${BORDER}`, borderRadius: '7px', cursor: 'pointer', background: 'rgba(255,255,255,0.05)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' };
+    const menuItem = { display: 'block', width: '100%', textAlign: 'left', padding: '7px 10px', border: 'none', borderRadius: '6px', cursor: 'pointer', background: 'transparent', color: '#ddd', fontSize: '11px', fontWeight: 'bold', whiteSpace: 'nowrap' };
 
     // Honest asset badge: READY / AUDIO ONLY / IMAGE ONLY / FAILED / PENDING
     const badgeFor = (s) => {
@@ -491,7 +509,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
             {/* ===== Scene cards grid ===== */}
             {showScenes && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(200px,1fr))', gap: '12px', marginTop: '14px' }}>
+            <div className="spark-scene-grid">
                 {scenes.map((s, i) => (
                     <div key={i} style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -584,19 +602,15 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     )}
                                 </div>
 
-                                {/* ===== Phase 5B: per-scene 3rd-party guide (tool rec + 4-part workflow) ===== */}
+                                {/* ===== Phase 5B/2C: compact tool pill + external badge — 🔗 opens the shared slide-over drawer ===== */}
                                 <SparkErrorBoundary>
                                 <SparkSceneExternalGuide
                                     key={`${i}-${s.sceneNumber ?? i}`}
                                     scene={s}
-                                    sceneIndex={i}
                                     blueprint={blueprints[i]}
-                                    sparkBase={sparkBase}
-                                    getToken={getToken}
                                     locked={locked}
-                                    onChanged={onChanged}
-                                    onUploadExternalImage={uploadExternalImage}
-                                    onUploadExternalClip={uploadExternalClip}
+                                    showButton={false}
+                                    onOpen={() => setGuideIdx(i)}
                                 />
                                 </SparkErrorBoundary>
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
@@ -613,47 +627,54 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                         )}
                                     </div>
                                 )}
-                                {/* ===== Row 1 — Visual controls ===== */}
-                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                                    <button onClick={() => renderScene(i)} disabled={!!busy[i] || locked} style={{ ...miniBtn, flex: 1, color: GOLD, borderColor: 'rgba(212,175,55,0.4)', fontWeight: 'bold' }} title="Re-render AI image + voiceover">
-                                        {busy[i] === 'scene' ? '⏳' : '↻ AI Image'}
+                                {/* ===== Zone 1 — Visual controls: primary regen + Replace ▾ popover ===== */}
+                                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', borderTop: `1px solid rgba(255,255,255,0.06)`, paddingTop: '7px' }}>
+                                    <button onClick={() => renderScene(i)} disabled={!!busy[i] || locked} style={{ ...miniBtn, flex: 1, minWidth: '110px', color: GOLD, borderColor: 'rgba(212,175,55,0.4)', fontWeight: 'bold' }} title="Re-render AI image + voiceover">
+                                        {busy[i] === 'scene' ? '⏳' : '↻ AI Regen'}
                                     </button>
-                                    <button onClick={() => { setUploadIdx(i); imageInputRef.current?.click(); }} disabled={locked} style={miniBtn} title="Upload your own image">⬆ Upload</button>
-                                    <button onClick={() => setBrandModal(i)} disabled={locked} style={miniBtn} title="Pick from Snevio Brand Library">🗂️ Library</button>
-                                    <button onClick={() => { setClipIdx(i); clipInputRef.current?.click(); }} disabled={locked} style={miniBtn} title="Upload a real video clip (.mp4/.mov/.webm)">
-                                        {busy[`clip-${i}`] === 'clip' ? '⏳' : '🎬 Clip'}
-                                    </button>
-                                    <button onClick={() => animateScene(i)} disabled={!isPro || !s.imageUrl || locked || !!animSet[i] || s.videoStatus === 'GENERATING'} style={{ ...miniBtn, color: GOLD, opacity: (!isPro || !s.imageUrl) ? 0.45 : 1 }} title={!isPro ? 'Realistic AI Video requires Paid (Pro) mode' : !s.imageUrl ? 'Render a keyframe image first' : 'Animate into realistic AI video (Pro credits)'}>
-                                        {animSet[i] || s.videoStatus === 'GENERATING' ? '⏳' : isPro ? '✨ Animate' : '✨ Animate (Pro)'}
-                                    </button>
+                                    <div style={{ position: 'relative' }}>
+                                        <button data-spark-menu onClick={() => setCardMenu(cardMenu === `${i}:replace` ? null : `${i}:replace`)} disabled={locked} style={miniBtn} title="Replace visual — upload, library, clip, or AI animation">⬆ Replace ▾</button>
+                                        {cardMenu === `${i}:replace` && (
+                                            <div className="spark-popover">
+                                                <button onClick={() => { setCardMenu(null); setUploadIdx(i); imageInputRef.current?.click(); }} style={menuItem} disabled={locked}>⬆ Upload Image</button>
+                                                <button onClick={() => { setCardMenu(null); setBrandModal(i); }} style={menuItem} disabled={locked}>🗂️ From Library</button>
+                                                <button onClick={() => { setCardMenu(null); setClipIdx(i); clipInputRef.current?.click(); }} style={menuItem} disabled={locked}>{busy[`clip-${i}`] === 'clip' ? '⏳ Uploading…' : '🎬 Upload Clip'}</button>
+                                                <button onClick={() => { setCardMenu(null); animateScene(i); }} style={{ ...menuItem, color: GOLD }} disabled={!isPro || !s.imageUrl || locked || !!animSet[i] || s.videoStatus === 'GENERATING'} title={!isPro ? 'Realistic AI Video requires Paid (Pro) mode' : !s.imageUrl ? 'Render a keyframe image first' : 'Animate into realistic AI video (Pro credits)'}>
+                                                    {animSet[i] || s.videoStatus === 'GENERATING' ? '⏳ Animating…' : '✨ Animate I2V (Pro)'}
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
 
-                                {/* ===== Row 2 — Voice controls ===== */}
-                                <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-                                    {s.audioUrl && <audio controls src={s.audioUrl} style={{ flex: 1, minWidth: '110px', height: '30px' }} />}
+                                {/* ===== Zone 2 — Full-width audio row ===== */}
+                                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                    {s.audioUrl && <audio controls src={s.audioUrl} style={{ flex: 1, minWidth: '0', height: '32px' }} />}
                                     <button onClick={() => renderVoiceOnly(i)} disabled={locked} style={{ ...miniBtn, color: '#7ec8ff', whiteSpace: 'nowrap' }} title="Re-render voiceover only — keeps current image/clip">
                                         {busy[`vo-${i}`] === 'voice' ? '⏳' : '🎙️ Redo Voice'}
                                     </button>
                                     {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ ...miniBtn, textDecoration: 'none', whiteSpace: 'nowrap' }} title="Download MP3">⬇ MP3</a>}
                                 </div>
 
-                                {/* ===== Row 3 — Scene tools ===== */}
+                                {/* ===== Zone 3 — Footer strip: Edit · 3rd-Party · ⋯ More ▾ ===== */}
                                 <div style={{ display: 'flex', gap: '4px', borderTop: `1px solid rgba(255,255,255,0.06)`, paddingTop: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                                     <button onClick={() => startEdit(i)} disabled={locked} style={miniBtn} title="Edit scene text">✏️ Edit</button>
-                                    {s.imageUrl && castChars.length > 0 && (
-                                        <button onClick={() => setLockPick(lockPick === i ? null : i)} disabled={locked} style={{ ...miniBtn, color: lockPick === i ? '#7ee2a8' : '#ccc' }} title="Lock this scene's face to a cast member">
-                                            🔒 Lock Face
-                                        </button>
-                                    )}
-                                    <button onClick={() => moveScene(i, -1)} disabled={i === 0 || locked} style={miniBtn} title="Move up">↑</button>
-                                    <button onClick={() => moveScene(i, 1)} disabled={i === scenes.length - 1 || locked} style={miniBtn} title="Move down">↓</button>
-                                    <button onClick={() => setMoreOpen(moreOpen === i ? null : i)} disabled={locked} style={miniBtn} title="More scene tools">⋯ More</button>
-                                    {moreOpen === i && (
-                                        <div style={{ position: 'absolute', zIndex: 20, background: '#1a1a20', border: `1px solid ${BORDER}`, borderRadius: '8px', padding: '6px', display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '150px', boxShadow: '0 8px 24px rgba(0,0,0,0.6)' }}>
-                                            {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ ...miniBtn, textDecoration: 'none', textAlign: 'center' }}>⬇ Download Image</a>}
-                                            <button onClick={() => { setMoreOpen(null); deleteScene(i); }} style={{ ...miniBtn, color: '#ff9d9d', textAlign: 'center' }}>🗑️ Delete Scene</button>
-                                        </div>
-                                    )}
+                                    <button onClick={() => setGuideIdx(i)} disabled={locked} className="spark-hl-cast" style={miniBtn} title="Open the guided 3rd-party workflow drawer">🔗 3rd-Party</button>
+                                    <div style={{ position: 'relative', marginLeft: 'auto' }}>
+                                        <button data-spark-menu onClick={() => setCardMenu(cardMenu === `${i}:more` ? null : `${i}:more`)} disabled={locked} style={miniBtn} title="More scene tools">⋯ More ▾</button>
+                                        {cardMenu === `${i}:more` && (
+                                            <div className="spark-popover">
+                                                {s.imageUrl && castChars.length > 0 && (
+                                                    <button onClick={() => { setCardMenu(null); setLockPick(lockPick === i ? null : i); }} style={menuItem} disabled={locked}>🔒 Lock Face</button>
+                                                )}
+                                                <button onClick={() => { setCardMenu(null); moveScene(i, -1); }} style={menuItem} disabled={i === 0 || locked}>↑ Move Up</button>
+                                                <button onClick={() => { setCardMenu(null); moveScene(i, 1); }} style={menuItem} disabled={i === scenes.length - 1 || locked}>↓ Move Down</button>
+                                                {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ ...menuItem, textDecoration: 'none' }}>⬇ Download Visual</a>}
+                                                {s.videoClipUrl && <a href={s.videoClipUrl} download={`spark-clip-${i + 1}.mp4`} style={{ ...menuItem, textDecoration: 'none' }}>⬇ Download Clip</a>}
+                                                <button onClick={() => { setCardMenu(null); deleteScene(i); }} style={{ ...menuItem, color: '#ff9d9d' }} disabled={locked}>🗑 Delete Scene</button>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
 
                                 {/* Phase 4.5 — "use this AI face as character ref" picker */}
@@ -703,6 +724,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                             <button onClick={() => advance(1)} style={miniBtn}>Next ⏭</button>
                             <button onClick={closePreview} style={{ ...miniBtn, color: '#ff9d9d' }}>✕ Close</button>
                         </div>
+                        {onGoToStep4 && (
+                            <button onClick={() => { closePreview(); onGoToStep4(); }} style={{ padding: '10px 20px', border: 'none', borderRadius: '10px', cursor: 'pointer', background: 'linear-gradient(135deg,#7ee2a8,#5cb87e)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12.5px' }}>
+                                🎬 Approve &amp; Go to Step 4: Export →
+                            </button>
+                        )}
                         <div style={{ color: '#888', fontSize: '11px' }}>Scene {previewIdx + 1} / {scenes.length} — review pacing, voice & visuals before MP4 export</div>
                     </div>
                 </div>
@@ -733,6 +759,24 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                         />
                     </div>
                 </div>
+            )}
+
+            {/* ===== Sprint 2: shared 3rd-party slide-over drawer (one instance, scene navigation inside) ===== */}
+            {guideIdx !== null && scenes[guideIdx] && (
+                <SparkErrorBoundary>
+                    <SparkExternalGuideDrawer
+                        scene={scenes[guideIdx]}
+                        sceneIndex={guideIdx}
+                        totalScenes={scenes.length}
+                        blueprint={blueprints[guideIdx]}
+                        locked={locked}
+                        onClose={() => setGuideIdx(null)}
+                        onPrev={() => setGuideIdx(i => Math.max(0, i - 1))}
+                        onNext={() => setGuideIdx(i => Math.min(scenes.length - 1, i + 1))}
+                        onUploadExternalImage={uploadExternalImage}
+                        onUploadExternalClip={uploadExternalClip}
+                    />
+                </SparkErrorBoundary>
             )}
 
             {/* ===== Brand Asset Library modal ===== */}
