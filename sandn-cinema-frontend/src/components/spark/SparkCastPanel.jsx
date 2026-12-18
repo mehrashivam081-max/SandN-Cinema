@@ -133,6 +133,26 @@ const SparkCastPanel = ({ project, sparkBase, getToken, onChanged, onConfirmCast
         setBusyKey('');
     };
 
+    // Phase 6A — 1-click split for legacy merged cast cards ("Aarav and Meera").
+    // Keeps the original key on the first half so existing scene tags still resolve;
+    // the second half gets a fresh key with AI Auto face mode.
+    const splitChar = async (idx) => {
+        const c = chars[idx];
+        const parts = String(c.name || '').split(/\s+(?:and|&|\+)\s+/i).map(s => s.trim()).filter(Boolean);
+        if (parts.length < 2 || dis) return;
+        const slug = s => (s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'char').slice(0, 24);
+        const used = new Set(chars.map(x => x.key));
+        let key2 = slug(parts[1]);
+        for (let n = 2; used.has(key2); n++) key2 = `${slug(parts[1])}_${n}`;
+        used.add(key2);
+        const first = { ...c, name: parts[0] };
+        const second = { ...c, name: parts.slice(1).join(' & '), key: key2, faceMode: 'AUTO', refImageUrl: '' };
+        const next = [...chars];
+        next.splice(idx, 1, first, second);
+        await putCharacters(next, { castVersion: (Number(project?.castVersion) || 0) + 1 });
+        sparkToast('✂️ Character split into 2 — assign faces separately', 'success');
+    };
+
     const confirmCast = async () => {
         setBusyKey('confirm');
         try {
@@ -187,6 +207,9 @@ const SparkCastPanel = ({ project, sparkBase, getToken, onChanged, onConfirmCast
                         {busyKey === `${c.key}:face` ? '⏳' : '📸 Upload Face'}
                     </button>
                     <button onClick={() => openBrandPicker(c.key)} disabled={dis} style={{ ...miniBtn, opacity: dis ? 0.6 : 1 }} title="Pick a face from Brand Library">🗂️ Brand</button>
+                    {/\s+(?:and|&|\+)\s+/i.test(c.name || '') && (
+                        <button onClick={() => splitChar(idx)} disabled={dis} style={{ ...miniBtn, color: '#c9a7ff', borderColor: 'rgba(201,167,255,0.45)', opacity: dis ? 0.6 : 1 }} title="Split a merged name like 'Aarav and Meera' into two separate cast cards">✂️ Split into 2</button>
+                    )}
                     {manual && (
                         <button onClick={() => resetFace(c.key)} disabled={dis} style={{ ...miniBtn, color: '#f1c40f', opacity: dis ? 0.6 : 1 }} title="Reset to AI Auto (uses visual look text)">🎲 AI Auto</button>
                     )}

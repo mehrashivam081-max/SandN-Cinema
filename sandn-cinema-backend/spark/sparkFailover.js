@@ -101,6 +101,9 @@ const withKeyRotation = async (provider, poolOrFn, fn) => {
             clearCooldown(provider, key);
             return result;
         } catch (e) {
+            // Phase 6A — fatal errors (e.g. Fal 401/403 auth/billing) bypass key
+            // rotation entirely: no point burning the pool on a dead credential.
+            if (e && e.fatal) throw e;
             lastErr = e;
             if (isCooldownWorthy(httpStatus(e), errorDetail(e))) {
                 markCooldown(provider, key, `${httpStatus(e)} ${errorDetail(e)}`);

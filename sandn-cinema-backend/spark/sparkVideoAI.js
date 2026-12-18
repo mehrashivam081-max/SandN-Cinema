@@ -72,6 +72,9 @@ const animateScene = async (projectId, sceneIndex, req) => {
         } catch (e) {
             errors.push(`${modelId}: ${e.message}`);
             console.warn(`⚠️ Spark I2V ${modelId} failed:`, e.message);
+            // Phase 6A — 401/403 auth/billing is fatal for the whole Fal provider:
+            // stop burning time on the remaining fallback models.
+            if (e.fatal || e.status === 401 || e.status === 403) break;
         }
     }
 
@@ -149,6 +152,7 @@ const generateCinemaScene = async (projectId, req) => {
         } catch (e) {
             errors.push(`${modelId}: ${e.message}`);
             console.warn(`⚠️ Spark cinema ${modelId} failed:`, e.message);
+            if (e.fatal || e.status === 401 || e.status === 403) break; // Phase 6A fast-fail
         }
     }
     await setJob({ status: 'FAILED', errorMessage: errors.join(' | ').slice(0, 800) });

@@ -4,6 +4,7 @@ import SparkLaunchKit from './SparkLaunchKit';
 import SparkVoicePicker from './SparkVoicePicker';
 import SparkExportPanel from './SparkExportPanel';
 import { sparkToast } from './SparkToast';
+import { downloadSparkAsset } from './sparkDownload';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 AI Video Translator
@@ -145,7 +146,7 @@ const SparkTranslatorView = ({ project, sparkBase, getToken, onChanged, tier, ac
                         {translation.dubbedAudioUrl && (
                             <>
                                 <audio controls src={translation.dubbedAudioUrl} style={{ height: '34px', maxWidth: '260px' }} />
-                                <a href={translation.dubbedAudioUrl} download={`spark-dub-${project._id}.mp3`} style={{ padding: '8px 12px', borderRadius: '8px', background: 'rgba(212,175,55,0.12)', color: GOLD, fontSize: '12px', fontWeight: 'bold', textDecoration: 'none' }}>⬇️ Dubbed MP3</a>
+                                <button onClick={() => downloadSparkAsset(translation.dubbedAudioUrl, `spark-dub-${project._id}.mp3`, { sparkBase, getToken })} style={{ padding: '8px 12px', border: 'none', borderRadius: '8px', background: 'rgba(212,175,55,0.12)', color: GOLD, fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>⬇️ Dubbed MP3</button>
                             </>
                         )}
                         {translation.errorMessage && <span style={{ color: '#ffb4b4', fontSize: '11px' }}>{translation.errorMessage}</span>}

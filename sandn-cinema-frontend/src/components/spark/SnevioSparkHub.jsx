@@ -333,26 +333,42 @@ const SparkHub = ({ apiBase, getToken }) => {
                             }}>{label}</button>
                         ))}
                     </div>
-                    {/* Sprint 2 — compact API status pill (tier switching lives in the project toolbar only) */}
+                    {/* Phase 6A — split API pill: Eco and Pro readiness shown separately */}
                     {(() => {
-                        const total = providers ? Object.keys(providers).length : 0;
-                        const ready = providers ? Object.values(providers).filter(p => p?.configured).length : 0;
-                        const allOk = providers && total > 0 && ready === total;
-                        const someOk = ready > 0;
+                        const entries = providers ? Object.entries(providers).filter(([k]) => !['ecoReady', 'proReady'].includes(k)) : [];
+                        const eco = entries.filter(([, p]) => p?.tier === 'ECO_FREE');
+                        const pro = entries.filter(([, p]) => p?.tier === 'PRO_PAID');
+                        const ecoOk = eco.filter(([, p]) => p?.configured).length;
+                        const proOk = pro.filter(([, p]) => p?.configured).length;
+                        const allOk = entries.length > 0 && ecoOk + proOk === entries.length;
+                        const someOk = ecoOk + proOk > 0;
+                        const pillColor = allOk ? '#7ee2a8' : someOk ? '#f1c40f' : '#888';
+                        const pillBg = allOk ? 'rgba(126,226,168,0.08)' : someOk ? 'rgba(241,196,15,0.08)' : 'rgba(255,255,255,0.04)';
+                        const pillBorder = allOk ? 'rgba(126,226,168,0.4)' : someOk ? 'rgba(241,196,15,0.4)' : 'rgba(255,255,255,0.15)';
                         return (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end', position: 'relative' }}>
                                 <button onClick={() => setApiOpen(o => !o)} style={{
                                     display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '20px', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold',
-                                    border: `1px solid ${allOk ? 'rgba(126,226,168,0.4)' : someOk ? 'rgba(241,196,15,0.4)' : 'rgba(255,255,255,0.15)'}`,
-                                    background: allOk ? 'rgba(126,226,168,0.08)' : someOk ? 'rgba(241,196,15,0.08)' : 'rgba(255,255,255,0.04)',
-                                    color: allOk ? '#7ee2a8' : someOk ? '#f1c40f' : '#888'
-                                }} title="AI provider status — click for details">
-                                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: allOk ? '#7ee2a8' : someOk ? '#f1c40f' : '#666' }} />
-                                    {providers ? `API ${ready}/${total} ready` : 'API …'} {apiOpen ? '▴' : '▾'}
+                                    border: `1px solid ${pillBorder}`, background: pillBg, color: pillColor
+                                }} title="AI provider status — click for Eco/Pro details">
+                                    <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: pillColor }} />
+                                    {providers ? `🌱 Eco ${ecoOk}/${eco.length} · 💎 Pro ${proOk}/${pro.length}` : 'API …'} {apiOpen ? '▴' : '▾'}
                                 </button>
                                 {apiOpen && (
-                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                                        {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}{providerBadge('fal')}
+                                    <div style={{ position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 500, background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px 12px', minWidth: '210px', boxShadow: '0 12px 40px rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                        {[['🌱 Eco (Free)', eco], ['💎 Pro (Paid)', pro]].map(([label, list]) => (
+                                            <div key={label}>
+                                                <div style={{ color: '#999', fontSize: '10px', fontWeight: 'bold', marginBottom: '4px' }}>{label}</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                                    {list.map(([k, p]) => (
+                                                        <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', fontSize: '10.5px' }}>
+                                                            <span style={{ color: p?.configured ? '#ddd' : '#666' }}>{p?.name || k}</span>
+                                                            <span style={{ color: p?.configured ? '#7ee2a8' : '#ff9d9d', fontWeight: 'bold' }}>{p?.configured ? '● ready' : '○ missing key'}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        ))}
                                     </div>
                                 )}
                             </div>
@@ -366,10 +382,13 @@ const SparkHub = ({ apiBase, getToken }) => {
                 {collapsed ? (
                     <button onClick={() => setCollapsed(false)} style={{ ...iconBtn, padding: '14px 8px', alignSelf: 'stretch', writingMode: 'vertical-rl' }} title="Expand projects sidebar">📁 Projects »</button>
                 ) : (
-                    <div style={{ flex: '0 0 280px', minWidth: '240px', background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '14px', alignSelf: 'flex-start' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                    <div style={{ flex: '0 0 280px', minWidth: '240px', background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '14px', alignSelf: 'flex-start', position: 'sticky', top: '14px', maxHeight: 'calc(100vh - 28px)', display: 'flex', flexDirection: 'column' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '8px' }}>
                             <h3 style={{ color: GOLD, fontSize: '14px', margin: 0 }}>📁 Spark Projects</h3>
-                            <button onClick={() => setCollapsed(true)} style={iconBtn} title="Collapse sidebar">«</button>
+                            <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                                <button onClick={() => { if (jobActive) { sparkToast('⏳ Wait for the current job to finish or cancel it first', 'error'); return; } handleNewProject(); }} disabled={jobActive} style={{ ...iconBtn, padding: '4px 9px', fontSize: '10.5px', fontWeight: 'bold', color: '#0B0B0E', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', border: 'none', opacity: jobActive ? 0.5 : 1 }} title={jobActive ? 'Wait or Cancel active job first' : 'Create a new Spark project'}>＋ New</button>
+                                <button onClick={() => setCollapsed(true)} style={iconBtn} title="Collapse sidebar">«</button>
+                            </div>
                         </div>
 
                         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 Search title / brief…" style={{ ...inputStyle, padding: '8px 10px', fontSize: '12px', marginBottom: '8px' }} />
@@ -385,6 +404,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                             ))}
                         </div>
 
+                        <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, paddingRight: '2px' }}>
                         {filteredProjects.length === 0 && <p style={{ color: '#777', fontSize: '12px' }}>{projects.length ? 'No projects match your filters.' : 'No projects yet — create one to begin.'}</p>}
                         {filteredProjects.map(p => {
                             const stats = sceneStats(p);
@@ -426,6 +446,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                                 </div>
                             );
                         })}
+                        </div>
                     </div>
                 )}
 

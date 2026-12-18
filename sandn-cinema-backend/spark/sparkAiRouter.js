@@ -1,4 +1,5 @@
 const { chatJSON } = require('./sparkProviders');
+const { computeReelDuration, normShotSpec, SHOT_SPEC_KEYS } = require('./sparkToolAdvisor');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Multi-AI Director + Viral Critic + Family-Safe Filter
@@ -425,16 +426,86 @@ STRICT: 1 person = 1 separate character entry. NEVER combine two people into one
 
 const DIRECTOR_SYSTEM = 'You are a world-class commercial director crafting a single continuous cinema-grade video prompt for a vertical short. Respond with STRICT valid text only — output the final prompt paragraph itself, no JSON, no markdown, no commentary.';
 
+const SHOT_SPEC_SYSTEM = 'You are a precision camera department for vertical short-form video. Respond with STRICT valid JSON only — no markdown, no commentary.';
+
+const SHOT_SPEC_ENUMS = {
+    framing: ['ECU', 'CU', 'MCU', 'MS', 'WS', 'OTS', 'POV', 'Aerial', 'Insert'],
+    angle: ['Eye-level', 'Low angle', 'High angle', 'Dutch tilt', 'Overhead', 'Worm\'s-eye'],
+    movement: ['Static lock-off', 'Slow dolly-in', 'Slow dolly-out', 'Handheld follow', 'Orbit arc', 'Crane rise', 'Whip pan', 'Steadicam walk'],
+    lens: ['24mm wide', '35mm', '50mm portrait', '85mm telephoto', 'Macro close-focus'],
+    lighting: ['Golden hour rim', 'Soft window light', 'Neon ambient', 'Candlelit warm', 'Overcast soft', 'Studio three-point', 'Practical lights only'],
+    microAction: ['blinks slowly', 'breathes out softly', 'tucks hair behind ear', 'fingers tap once', 'looks down then up', 'small proud smile', 'tears welling', 'nods once'],
+    mood: ['warm', 'melancholic', 'triumphant', 'romantic', 'tense', 'playful', 'serene', 'urgent']
+};
+
 /**
- * Phase 5B — craft/refresh the 15-second Master Director Prompt.
- * 100% FREE on Eco: uses the existing Gemini/Groq chatJSON failover.
- * Reads live characters + sceneQueue so the prompt stays in sync with the cast.
+ * Phase 6B — craft tailored shotSpec (framing/angle/movement/lens/lighting/
+ * microAction/mood) for EVERY scene + a shared continuityAnchor in ONE fast
+ * Eco-compatible LLM call (Gemini/Groq failover). Returns
+ * { shotSpecs: [{sceneNumber,...spec}], continuityAnchor, provider }.
+ */
+const craftSceneShotSpecs = async (project, tier = 'ECO_FREE') => {
+    const bible = project.projectBible || {};
+    const scenes = (project.sceneQueue || []).map((s, i) => ({
+        n: i + 1,
+        dur: s.durationSec || 6,
+        beat: `${String(s.onScreenText || '').slice(0, 80)} | VO: "${String(s.voiceover || '').slice(0, 140)}" | VIS: ${String(s.visualPrompt || '').slice(0, 160)}`,
+        cast: (s.characterKeys || []).map(k => (project.characters || []).find(c => c.key === k)?.name).filter(Boolean).join(', ')
+    }));
+    if (!scenes.length) return { shotSpecs: [], continuityAnchor: '', provider: 'none' };
+
+    const prompt = `You are directing a ${computeReelDuration(project.sceneQueue || []).totalSec}-second vertical cinematic reel.
+Project context — audience: ${bible.targetAudience || ''}; tone: ${bible.tone || ''}; style: ${bible.visualStyle || ''}; language: ${bible.language || ''}.
+Existing continuity anchor: ${project.cinemaConfig?.continuityAnchor || '(none)'}
+Cast: ${(project.characters || []).map(c => `${c.name} (${c.appearanceDesc || 'consistent look'})`).join('; ') || 'none'}
+
+Scenes (numbered, with real durations):
+${scenes.map(s => `#${s.n} (${s.dur}s)${s.cast ? ` [cast: ${s.cast}]` : ''} — ${s.beat}`).join('\n').slice(0, 9000)}
+
+TASK — return STRICT JSON only:
+{
+  "continuityAnchor": "ONE concise shared wardrobe + color palette + lighting grade sentence applied to EVERY scene (e.g. 'warm amber grade, subject in cream kurta & gold jhumka, soft golden-hour rim light')",
+  "shotSpecs": [
+    {"sceneNumber": 1, "framing": "MCU", "angle": "Eye-level", "movement": "Slow dolly-in", "lens": "50mm portrait", "lighting": "Golden hour rim", "microAction": "small proud smile", "mood": "warm"}
+  ]
+}
+Rules: one shotSpec per scene, sceneNumbers 1..${scenes.length}; keep character wardrobe consistent with continuityAnchor and cast descriptions; VARY shots across the reel (no two adjacent scenes with identical framing+movement); movement must fit the scene's energy — calm dialogue = slow/locked, celebration = dynamic. Output JSON only.`;
+
+    const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE', SHOT_SPEC_SYSTEM, prompt);
+    const data = parseJsonSafe(res.data);
+    const byNum = {};
+    (Array.isArray(data?.shotSpecs) ? data.shotSpecs : []).forEach(sp => {
+        const n = Number(sp?.sceneNumber);
+        if (n >= 1 && n <= scenes.length) byNum[n] = normShotSpec(sp);
+    });
+    // Deterministic fallback for scenes the AI missed — keep prior spec if present.
+    const shotSpecs = (project.sceneQueue || []).map((s, i) => {
+        const n = i + 1;
+        const prev = normShotSpec(s.shotSpec || {});
+        const hasPrev = SHOT_SPEC_KEYS.some(k => prev[k]);
+        return { sceneNumber: n, ...(byNum[n] || (hasPrev ? prev : {})) };
+    });
+    return { shotSpecs, continuityAnchor: clip(data?.continuityAnchor, 500), provider: res.provider };
+};
+
+/**
+ * Phase 6B — craft/refresh the Master Director Prompt with DYNAMIC duration.
+ * AUTO mode sums real per-scene durations (no 15s cap — 18s/27s/36s+ all valid);
+ * CUSTOM uses the explicit durationSec. 100% FREE on Eco (Gemini/Groq failover).
+ * Reads live shotSpecs + cast + voiceover + continuityAnchor.
  */
 const craftMasterDirectorPrompt = async (project, config = {}, tier = 'ECO_FREE') => {
+    const prev = project.cinemaConfig || {};
+    const durationMode = config.durationMode === 'CUSTOM' || prev.durationMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+    const customSec = Number(config.durationSec ?? prev.durationSec) || 0;
+    const { totalSec: autoSec, timeline } = computeReelDuration(project.sceneQueue || []);
     const cfg = {
-        durationSec: Number(config.durationSec) || project.cinemaConfig?.durationSec || 15,
-        filmLook: String(config.filmLook || project.cinemaConfig?.filmLook || '35mm Film'),
-        languageAccent: String(config.languageAccent || project.cinemaConfig?.languageAccent || 'Hinglish (Indian)')
+        durationMode,
+        durationSec: durationMode === 'CUSTOM' && customSec > 0 ? Math.round(customSec) : autoSec,
+        autoSec,
+        filmLook: String(config.filmLook || prev.filmLook || '35mm Film'),
+        languageAccent: String(config.languageAccent || prev.languageAccent || 'Hinglish (Indian)'),
+        continuityAnchor: String(config.continuityAnchor ?? prev.continuityAnchor ?? '').slice(0, 500)
     };
     const bible = project.projectBible || {};
     const approved = (project.options || []).find(o => o.id === project.approvedOptionId);
@@ -443,30 +514,35 @@ const craftMasterDirectorPrompt = async (project, config = {}, tier = 'ECO_FREE'
         `${c.name}${c.role === 'MAIN' ? ' (lead)' : ''}: ${String(c.appearanceDesc || 'consistent look').slice(0, 160)}`).join('\n') || 'No locked cast — keep subjects generic and consistent.';
     const scenes = (project.sceneQueue || []).map((s, i) => {
         const cast = (s.characterKeys || []).map(k => (project.characters || []).find(c => c.key === k)?.name).filter(Boolean).join(', ');
-        return `#${i + 1} (${s.durationSec || 5}s) ${s.visualType || ''}${cast ? ` [cast: ${cast}]` : ''} — visual: ${String(s.visualPrompt || '').slice(0, 220)} | dialogue: "${String(s.voiceover || '').slice(0, 160)}"`;
-    }).join('\n').slice(0, 6000);
+        const tl = timeline[i] || {};
+        const spec = normShotSpec(s.shotSpec || {});
+        const specBits = [spec.framing, spec.angle, spec.movement, spec.lens, spec.lighting, spec.microAction, spec.mood].filter(Boolean).join(', ');
+        return `#${i + 1} [${tl.startSec ?? 0}–${tl.endSec ?? s.durationSec ?? 5}s] ${s.visualType || ''}${cast ? ` [cast: ${cast}]` : ''}${specBits ? ` [shot: ${specBits}]` : ''} — visual: ${String(s.visualPrompt || '').slice(0, 200)} | dialogue: "${String(s.voiceover || '').slice(0, 150)}"`;
+    }).join('\n').slice(0, 8000);
 
-    // Even timestamp split across the duration (4 beats).
-    const beats = [0, 1, 2, 3].map(i => {
-        const a = Math.round((cfg.durationSec / 4) * i);
-        const b = Math.round((cfg.durationSec / 4) * (i + 1));
-        return `[${a}–${b}s]`;
-    });
+    // Per-scene timestamp blocks for the master prompt (real durations).
+    const sceneBlocks = (project.sceneQueue || []).map((s, i) => {
+        const tl = timeline[i] || {};
+        const a = tl.startSec ?? 0, b = tl.endSec ?? (tl.startSec ?? 0) + (s.durationSec || 5);
+        return `${i + 1}. [${a}–${b}s] scene ${s.sceneNumber || i + 1}`;
+    }).join('\n');
 
+    const totalSec = cfg.durationSec;
     const prompt = `Approved script/brief:
 """${script}"""
 
 Cast (use EXACT names + appearance anchors):
 ${chars}
 
-Scene breakdown:
+Scene breakdown (real timeline):
 ${scenes || 'No scenes yet — infer a coherent sequence from the script.'}
 
-Craft ONE cinema-grade ${cfg.durationSec}-second 9:16 continuous-shot video prompt.
-Structure it EXACTLY like this (timestamps must be contiguous and sum to ${cfg.durationSec}s):
-A ${cfg.durationSec}-second 9:16 scene on ${cfg.filmLook} in <exact setting & time of day>, ${cfg.languageAccent}. 1. ${beats[0]} <framing> on <character + age/look + physical micro-action + eye direction + vocal delivery tone>: "<short crisp dialogue>" 2. ${beats[1]} <framing + reaction beat + micro-action>: "<dialogue>" 3. ${beats[2]} ... 4. ${beats[3]} ... Sound: <voice texture>, <specific foley>, <subtle ambient background>.
+Craft ONE cinema-grade ${totalSec}-second 9:16 continuous-shot video prompt on ${cfg.filmLook} in ${cfg.languageAccent}.${cfg.continuityAnchor ? ` Continuity anchor (apply to every shot): ${cfg.continuityAnchor}.` : ''}
+Structure it EXACTLY like this — one numbered shot per scene, timestamps contiguous and summing to ${totalSec}s, each shot honoring its scene's [shot: ...] direction when present:
+A ${totalSec}-second 9:16 scene on ${cfg.filmLook} in <exact setting & time of day>, ${cfg.languageAccent}. ${sceneBlocks}
+For EACH numbered shot write: <framing + angle> on <character + age/look + physical micro-action + eye direction + vocal delivery tone>: "<short crisp dialogue>" — then a final line: Sound: <voice texture>, <specific foley>, <subtle ambient background>.
 
-Rules: dialogue in ${cfg.languageAccent}; concise natural lines; describe micro-actions (eye line, breath, hands, fabric movement); NO readable text/screens/UI; single continuous cinematic language matching ${cfg.filmLook}. Output the prompt text only.`;
+Rules: dialogue in ${cfg.languageAccent}; concise natural lines; describe micro-actions (eye line, breath, hands, fabric movement); NO readable text/screens/UI; single continuous cinematic language matching ${cfg.filmLook}; keep wardrobe/lighting consistent with the continuity anchor. Output the prompt text only.`;
 
     const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE', DIRECTOR_SYSTEM, prompt);
     // Sprint 1 — models sometimes wrap the prompt in markdown fences or a JSON envelope
@@ -482,7 +558,7 @@ Rules: dialogue in ${cfg.languageAccent}; concise natural lines; describe micro-
         }
     }
     raw = raw.replace(/```[a-z]*|```/gi, '').trim();
-    return { prompt: raw.slice(0, 6000), provider: res.provider };
+    return { prompt: raw.slice(0, 6000), provider: res.provider, config: cfg };
 };
 
-module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, expandConjunctionCharacters, craftMasterDirectorPrompt, SNEVIO_CONTEXT, GUARDRAILS };
+module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, expandConjunctionCharacters, craftMasterDirectorPrompt, craftSceneShotSpecs, SNEVIO_CONTEXT, GUARDRAILS };

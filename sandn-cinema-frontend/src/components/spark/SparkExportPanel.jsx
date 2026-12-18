@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { sparkToast } from './SparkToast';
 import { getProjectReadiness, hasVisual } from './sparkReadiness';
+import { downloadSparkAsset } from './sparkDownload';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 3 Export Studio
@@ -14,15 +15,22 @@ const BORDER = 'rgba(212,175,55,0.35)';
 
 const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, onExportBusy, isTranslator, activeJob, setActiveJob }) => {
     const [settings, setSettings] = useState({
-        resolution: 'auto',
+        resolution: '720p', // Phase 6A — explicit Quality pick: '720p' fast draft | '1080p' HD final
         kenBurns: true,
         transitions: true,
         captions: true,
         captionPosition: 'bottom',
         captionSource: 'VOICEOVER', // Sprint 2 — 'VOICEOVER' subtitles (default) | 'TITLE' scene headlines
         bgmUrl: '',
-        bgmVolume: 0.15
+        bgmVolume: 0.15,
+        // Phase 6B — Brand Polish
+        brandWatermark: false,
+        brandLogoUrl: '',
+        outroEnabled: false,
+        outroTitle: '',
+        outroSubtitle: ''
     });
+    const [brandAssets, setBrandAssets] = useState([]); // Phase 6B — Brand Assets Library for logo pick
     const [job, setJob] = useState(project?.exportJob || null);
     const [bgmName, setBgmName] = useState('');
     const [bgmBusy, setBgmBusy] = useState(false);
@@ -43,6 +51,15 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
     const canExport = isTranslator
         ? !!(project?.translation?.dubbedAudioUrl && (project?.inputMeta?.sourceVideoUrl || project?.inputMeta?.videoUrl))
         : renderable > 0 && missingImages.length === 0;
+
+    // Phase 6B — load Brand Assets Library once for the corner-logo picker.
+    useEffect(() => {
+        if (isTranslator || !project?._id) return;
+        axios.get(`${sparkBase}/brand-assets`, { headers: auth() })
+            .then(res => setBrandAssets(Array.isArray(res.data?.data) ? res.data.data : []))
+            .catch(() => {});
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [project?._id]);
 
     // Sync job state when project refreshes
     useEffect(() => { setJob(project?.exportJob || null); }, [project?._id, project?.exportJob?.status, project?.exportJob?.updatedAt]);
@@ -212,10 +229,9 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
                             ))}
                         </div>
                     )}
-                    <select value={settings.resolution} onChange={e => setSettings(s => ({ ...s, resolution: e.target.value }))} style={selectStyle}>
-                        <option value="auto">⚡ Auto (Eco 720p / Pro 1080p)</option>
-                        <option value="720p">720p Fast (Eco)</option>
-                        <option value="1080p">1080p HD (Pro)</option>
+                    <select value={settings.resolution} onChange={e => setSettings(s => ({ ...s, resolution: e.target.value }))} style={selectStyle} title="Render quality — 720p is much faster for drafts">
+                        <option value="720p">⚡ 720p Fast (Draft)</option>
+                        <option value="1080p">💎 1080p HD (Final)</option>
                     </select>
                 </div>
                 </fieldset>
@@ -235,6 +251,39 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
                             <span style={{ color: '#bbb', fontSize: '11px' }}>{Math.round(settings.bgmVolume * 100)}%</span>
                             <button onClick={() => setSettings(s => ({ ...s, bgmUrl: '' }))} style={{ padding: '4px 8px', border: '1px solid rgba(255,107,107,0.4)', borderRadius: '6px', cursor: 'pointer', background: 'transparent', color: '#ff9d9d', fontSize: '10px' }}>✕ Remove</button>
                         </>
+                    )}
+                </div>
+                </fieldset>
+            )}
+
+            {/* ===== Phase 6B: Brand Polish — corner watermark + 2s luxury outro ===== */}
+            {!isTranslator && (
+                <fieldset disabled={isRendering} style={{ border: 'none', padding: 0, margin: '12px 0 0', minWidth: 0, opacity: isRendering ? 0.55 : 1 }}>
+                <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: `1px solid rgba(255,255,255,0.08)` }}>
+                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: GOLD, marginBottom: '8px' }}>🏷️ Brand Polish</div>
+                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <label style={lab} title="Overlay your logo at the top-right corner of every frame (13% width, subtle opacity)">
+                            <input type="checkbox" checked={settings.brandWatermark} onChange={() => toggle('brandWatermark')} /> Corner Brand Logo
+                        </label>
+                        {settings.brandWatermark && (
+                            <select value={settings.brandLogoUrl} onChange={e => setSettings(s => ({ ...s, brandLogoUrl: e.target.value }))} style={selectStyle} title="Pick a logo from your Brand Assets Library">
+                                <option value="">— pick logo —</option>
+                                {brandAssets.filter(a => a.url).map(a => (
+                                    <option key={a._id || a.url} value={a.url}>{a.label || a.category || 'Brand asset'}</option>
+                                ))}
+                            </select>
+                        )}
+                        <label style={lab} title="Append a crisp 2-second dark-luxury end card with your headline + CTA">
+                            <input type="checkbox" checked={settings.outroEnabled} onChange={() => toggle('outroEnabled')} /> ✨ 2s Brand Outro Card
+                        </label>
+                    </div>
+                    {settings.outroEnabled && (
+                        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '8px' }}>
+                            <input value={settings.outroTitle} onChange={e => setSettings(s => ({ ...s, outroTitle: e.target.value }))} placeholder={`Headline (default: ${project?.title || 'project title'})`} maxLength={120}
+                                style={{ ...selectStyle, flex: '1 1 200px' }} />
+                            <input value={settings.outroSubtitle} onChange={e => setSettings(s => ({ ...s, outroSubtitle: e.target.value }))} placeholder="CTA / Website (e.g. snevio.com)" maxLength={160}
+                                style={{ ...selectStyle, flex: '1 1 160px' }} />
+                        </div>
                     )}
                 </div>
                 </fieldset>
@@ -280,8 +329,8 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, o
                         ) : (
                             <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#f1c40f' }}>⚠ Captions SRT only{job.captionsNote ? ` — ${job.captionsNote}` : ''}</div>
                         )}
-                        <a href={job.videoUrl} download style={{ padding: '9px 14px', borderRadius: '8px', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', textDecoration: 'none', textAlign: 'center' }}>⬇️ Download MP4</a>
-                        {job.srtUrl && <a href={job.srtUrl} download style={{ padding: '9px 14px', borderRadius: '8px', border: `1px solid ${BORDER}`, color: '#ccc', fontWeight: 'bold', fontSize: '12px', textDecoration: 'none', textAlign: 'center' }}>⬇️ Download SRT</a>}
+                        <button onClick={() => downloadSparkAsset(job.videoUrl, `spark-reel-${project?._id || 'export'}.mp4`, { sparkBase, getToken })} style={{ padding: '9px 14px', border: 'none', borderRadius: '8px', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', textAlign: 'center' }}>⬇️ Download MP4</button>
+                        {job.srtUrl && <button onClick={() => downloadSparkAsset(job.srtUrl, `spark-reel-${project?._id || 'export'}.srt`, { sparkBase, getToken })} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', background: 'transparent', color: '#ccc', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer', textAlign: 'center' }}>⬇️ Download SRT</button>}
                         <button onClick={startExport} disabled={disabled || isRendering || starting} style={{ padding: '9px 14px', border: `1px solid ${BORDER}`, borderRadius: '8px', cursor: 'pointer', background: 'transparent', color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>🔄 Re-render MP4</button>
                     </div>
                 </div>

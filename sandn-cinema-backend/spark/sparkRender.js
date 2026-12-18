@@ -21,6 +21,12 @@ const clearRenderCancel = (projectId) => renderCancelFlags.delete(String(project
 const persistScene = (projectId, idx, scene) =>
     SparkProject.findByIdAndUpdate(projectId, { $set: { [`sceneQueue.${idx}`]: typeof scene.toObject === 'function' ? scene.toObject() : JSON.parse(JSON.stringify(scene)) } });
 
+// ---------- Phase 6A: live batch-render progress (polled via GET /render-status) ----------
+const setRenderJob = (projectId, fields = {}) =>
+    SparkProject.findByIdAndUpdate(projectId, { $set: { renderJob: { kind: '', total: 0, done: 0, currentIdx: -1, ...fields, updatedAt: new Date() } } }).catch(() => {});
+const clearRenderJob = (projectId) =>
+    SparkProject.findByIdAndUpdate(projectId, { $set: { renderJob: { kind: '', total: 0, done: 0, currentIdx: -1, updatedAt: null } } }).catch(() => {});
+
 // Derive which engine tier actually produced an asset (survives later tier switches).
 const visualTierFor = (providerUsed = '') => {
     const p = String(providerUsed || '');
@@ -39,14 +45,23 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
     let audioProvider = '';
     let audioDurationSec = Number(scene.audioDurationSec) || 0;
     let imageRendered = false; // Phase 5A — only stamp syncedCastVersion on a FRESH visual
+    let imageNotice = '';      // Phase 6A — e.g. "Fal.ai skipped (HTTP 403) — Eco engine used"
+
+    // Phase 6B — enginePref routing: 'ECO' forces the free engine, 'PRO' routes
+    // through Fal/Pro first (with 6A fast-fail), 'EXTERNAL' never touches the visual.
+    const imgOpts = { seed: opts.seed };
+    if (opts.engineTier === 'ECO_FREE') imgOpts.forceEco = true;
+    else if (opts.engineTier === 'PRO_PAID') imgOpts.forcePro = true;
 
     // forceImage regenerates even when scene.imageUrl exists; on AI failure the old image is preserved.
-    if (!imageUrl || opts.forceImage) {
+    // opts.skipVisual protects EXTERNAL/3rd-party assets — voice still regenerates below.
+    if (!opts.skipVisual && (!imageUrl || opts.forceImage)) {
         const previousImageUrl = imageUrl;
         try {
-            const img = await generateSceneImage(project, scene, req, { seed: opts.seed });
+            const img = await generateSceneImage(project, scene, req, imgOpts);
             imageUrl = img.imageUrl || previousImageUrl || '';
             imageProvider = img.providerUsed || imageProvider;
+            if (img.notice) imageNotice = img.notice;
             if (img.imageUrl) imageRendered = true;
         } catch (e) {
             errors.push(`image: ${e.message}`);
@@ -81,6 +96,7 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
         audioProviderUsed: audioProvider || '',
         audioDurationSec,
         syncedCastVersion: imageRendered ? (Number(project.castVersion) || 1) : (Number(scene.syncedCastVersion) || 0),
+        notice: imageNotice,
         errorMessage: errors.join(' | ').slice(0, 1000),
         ok: !!(imageUrl || audioUrl)
     };
@@ -94,6 +110,8 @@ const renderSceneAssets = async (project, scene = {}, req, opts = {}) => {
 const renderVoicesAll = async (project, { voice = '', rate = 0, pitch = 0 } = {}, req) => {
     const queue = project.sceneQueue || [];
     let completedCount = 0;
+    setRenderJob(project._id, { kind: 'render-voices', total: queue.length, done: 0 });
+    try {
     for (let i = 0; i < queue.length; i++) {
         if (isRenderCancelled(project._id)) return { cancelled: true, completedCount };
         const scene = queue[i];
@@ -114,9 +132,11 @@ const renderVoicesAll = async (project, { voice = '', rate = 0, pitch = 0 } = {}
         } catch (e) {
             console.warn(`⚠️ Spark render-voices scene ${i + 1} failed:`, e.message);
         }
+        setRenderJob(project._id, { kind: 'render-voices', total: queue.length, done: i + 1, currentIdx: i }); // Phase 6A — live progress per scene
         await new Promise(r => setTimeout(r, 900)); // polite delay between TTS calls
     }
     return { cancelled: false, completedCount };
+    } finally { clearRenderJob(project._id); }
 };
 
-module.exports = { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel, visualTierFor, audioTierFor, persistScene };
+module.exports = { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel, setRenderJob, clearRenderJob, visualTierFor, audioTierFor, persistScene };

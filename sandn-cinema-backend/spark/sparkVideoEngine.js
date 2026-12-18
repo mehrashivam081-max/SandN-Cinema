@@ -132,7 +132,7 @@ const sanitizeName = (v, max = 60) => String(v || 'clip').replace(/[^a-zA-Z0-9._
  * Render one scene clip: cover-crop 9:16, optional Ken Burns zoom, optional burned caption,
  * voiceover audio (or silence). Returns the clip path.
  */
-const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outPath, W, H, fps, durationSec, kenBurns, captions, captionPosition, transitions, tmpDir, idx, caps = null, job = null }) => {
+const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, captionChunks, crf = 24, outPath, W, H, fps, durationSec, kenBurns, captions, captionPosition, transitions, tmpDir, idx, caps = null, job = null }) => {
     const dur = Math.max(1, Number(durationSec) || 4);
     const fadeDur = 0.25;
     const doFades = transitions !== false && dur > fadeDur * 2.5;
@@ -175,23 +175,39 @@ const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outP
     const SAFE_BOTTOM = Math.round(H * 0.16);
     const yExpr = captionPosition === 'center' ? 'y=(h-text_h)/2' : `y=h-text_h-${SAFE_BOTTOM}`;
 
+    // Phase 6A — timed caption chunks [{text,start,end}] (single chunk = legacy behavior).
+    const capChunks = (Array.isArray(captionChunks) && captionChunks.length)
+        ? captionChunks
+        : (captionText ? [{ text: wrapCaption(captionText), start: 0, end: dur }] : []);
+    const hasCaps = !!(captions && capChunks.length && capChunks.some(c => c.text));
+
     const drawtextVf = () => {
-        fs.writeFileSync(capFile, String(captionText).slice(0, 140), 'utf8');
-        const fontOpt = CAPTION_FONT ? `fontfile='${escFilter(CAPTION_FONT)}':` : '';
-        return `${vf},drawtext=${fontOpt}textfile='${escFilter(capFile)}':expansion=none:fontsize=${fontSize}:fontcolor=white:` +
-            `borderw=2:bordercolor=black@0.65:box=1:boxcolor=black@0.38:boxborderw=14:x=(w-text_w)/2:${yExpr}`;
+        const parts = capChunks.map((c, ci) => {
+            const f = path.join(tmpDir, `cap-${idx}-${ci}.txt`);
+            fs.writeFileSync(f, String(c.text || '').slice(0, 140), 'utf8');
+            const fontOpt = CAPTION_FONT ? `fontfile='${escFilter(CAPTION_FONT)}':` : '';
+            return `drawtext=${fontOpt}textfile='${escFilter(f)}':expansion=none:fontsize=${fontSize}:fontcolor=white:` +
+                `borderw=2:bordercolor=black@0.65:box=1:boxcolor=black@0.38:boxborderw=14:x=(w-text_w)/2:${yExpr}:enable='between(t,${Number(c.start) || 0},${Number(c.end) || dur})'`;
+        });
+        return `${vf},${parts.join(',')}`;
     };
 
     // Styled .ass — bold white on semi-transparent dark box, bottom/center safe area.
+    // Phase 6A — one Dialogue event per timed chunk (\N = line break inside a cue).
     const writeAss = () => {
         const align = captionPosition === 'center' ? 5 : 2; // ASS: 5=center, 2=bottom-center
         const marginV = captionPosition === 'center' ? Math.round(H * 0.42) : SAFE_BOTTOM;
-        const esc = String(captionText).slice(0, 140).replace(/\\/g, '\\\\').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\n/g, ' ');
+        const events = capChunks
+            .filter(c => c.text)
+            .map(c => {
+                const esc = String(c.text).slice(0, 140).replace(/\\/g, '\\\\').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\n/g, '\\N');
+                return `Dialogue: 0,${assTime(c.start)},${assTime(c.end)},Cap,,0,0,0,,${esc}`;
+            }).join('\n');
         const ass = `[Script Info]\nTitle: Spark caption\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nScaledBorderAndShadow: yes\n\n` +
             `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
             `Style: Cap,DejaVu Sans,${fontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,3,0,0,${align},20,20,${marginV},1\n\n` +
             `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
-            `Dialogue: 0,0:00:00.00,${assTime(dur)},Cap,,0,0,0,,${esc}\n`;
+            `${events}\n`;
         fs.writeFileSync(assFile, ass, 'utf8');
     };
     const assTime = (sec) => {
@@ -210,12 +226,12 @@ const renderSceneClip = async ({ imgPath, clipPath, audioPath, captionText, outP
     const af = 'aresample=44100,aformat=channel_layouts=stereo,apad';
     const tryRender = async (vfOverride) => {
         const args = [...inputs, '-vf', vfOverride, '-af', af, '-map', '0:v', '-map', '1:a:0',
-            '-t', String(dur), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p',
+            '-t', String(dur), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf), '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', '-movflags', '+faststart', outPath];
         await runFfmpeg(args, { job });
     };
 
-    if (!(captions && captionText)) {
+    if (!hasCaps) {
         await tryRender(vf);
         return { clipPath: outPath, captionsBurned: false, captionsNote: '' };
     }
@@ -277,6 +293,52 @@ const captionTextFor = (scene, captionSource = 'VOICEOVER') => {
     return wrapCaption(raw);
 };
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// Phase 6A — multi-chunk timed captions: long VOICEOVER dialogue is split into
+// ~10-12 word / ≤2-line chunks distributed proportionally across the scene's
+// exact duration, so ZERO words truncate with '…'. TITLE/short text stays one chunk.
+const captionChunksFor = (scene, captionSource = 'VOICEOVER', durSec = 4) => {
+    const source = captionSource === 'TITLE' ? 'TITLE' : 'VOICEOVER';
+    const vo = String(scene.voiceover || '').trim();
+    const title = String(scene.onScreenText || '').trim();
+    const raw = source === 'TITLE' ? (title || vo) : (vo || title);
+    if (!raw) return [];
+    const dur = Math.max(0.5, Number(durSec) || 4);
+    const words = raw.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+
+    if (source !== 'VOICEOVER' || words.length <= 14) {
+        const text = wrapCaption(raw);
+        return text ? [{ text, start: 0, end: dur }] : [];
+    }
+
+    // Greedy chunking: ≤12 words AND ≤64 chars (~2 crisp 32-char lines).
+    const parts = [];
+    let cur = [];
+    for (const w of words) {
+        const test = [...cur, w];
+        if (cur.length && (test.length > 12 || test.join(' ').length > 64)) {
+            parts.push(cur.join(' '));
+            cur = [w];
+        } else cur = test;
+    }
+    if (cur.length) parts.push(cur.join(' '));
+    // Cap at 8 timed cues for filtergraph sanity; fold overflow into the last cue.
+    const chunks = parts.slice(0, 8);
+    if (parts.length > chunks.length) chunks[chunks.length - 1] = parts.slice(chunks.length - 1).join(' ');
+
+    // Proportional timing by character count across the full scene duration.
+    const totalChars = chunks.reduce((a, c) => a + c.length, 0) || 1;
+    let t = 0;
+    return chunks.map((c, i) => {
+        const frac = c.length / totalChars;
+        const start = i === 0 ? 0 : t;
+        t += dur * frac;
+        const end = i === chunks.length - 1 ? dur : t;
+        return { text: wrapCaption(c, 32, 2), start: round2(start), end: round2(end) };
+    }).filter(c => c.text);
+};
+
 const buildSrt = (scenes, durations, captionSource = 'VOICEOVER') => {
     const pad = (n) => String(n).padStart(2, '0');
     const t = (sec) => {
@@ -287,16 +349,21 @@ const buildSrt = (scenes, durations, captionSource = 'VOICEOVER') => {
     const blocks = [];
     scenes.forEach((s, i) => {
         const dur = durations[i] || Number(s.durationSec) || 4;
-        const text = captionTextFor(s, captionSource).replace(/\n/g, ' ');
-        if (text) blocks.push(`${blocks.length + 1}\n${t(cursor)} --> ${t(cursor + dur)}\n${text}\n`);
+        const chunks = captionChunksFor(s, captionSource, dur);
+        chunks.forEach(c => {
+            blocks.push(`${blocks.length + 1}\n${t(cursor + c.start)} --> ${t(cursor + c.end)}\n${c.text.replace(/\n/g, ' ')}\n`);
+        });
         cursor += dur;
     });
     return blocks.join('\n');
 };
 
 const resolutionFor = (settings = {}, tier = 'ECO_FREE') => {
-    const want1080 = settings.resolution === '1080p' || (settings.resolution === 'auto' && tier === 'PRO_PAID');
-    return want1080 ? { W: 1080, H: 1920, fps: 25, preset: 'fast', crf: 20 } : { W: 720, H: 1280, fps: 24, preset: 'veryfast', crf: 24 };
+    // Phase 6A — explicit Quality pick only: '1080p' HD final, everything else (incl. legacy 'auto') = fast 720p.
+    const want1080 = settings.resolution === '1080p';
+    return want1080
+        ? { W: 1080, H: 1920, fps: 25, preset: 'veryfast', crf: 21 }
+        : { W: 720, H: 1280, fps: 24, preset: 'veryfast', crf: 23 };
 };
 
 /**
@@ -304,6 +371,50 @@ const resolutionFor = (settings = {}, tier = 'ECO_FREE') => {
  * onProgress(stage, pct0to100) is called for live UI polling.
  * Returns { videoUrl, srtUrl, durationSec }.
  */
+// ---------- Phase 6B: 2-second luxury brand outro card ----------
+// Crisp 9:16 dark end-card (#09090d) with optional centered logo + title/subtitle
+// text (same bundled font as captions) + silent stereo audio matching export specs.
+const renderOutroCard = async ({ outPath, W, H, fps, crf, logoPath, title, subtitle, tmpDir, job }) => {
+    const dur = 2.0;
+    const inputs = ['-y',
+        '-f', 'lavfi', '-i', `color=c=0x09090d:s=${W}x${H}:d=${dur}:r=${fps}`,
+        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'];
+    const fc = [];
+    let cur = '0:v';
+    let n = 0;
+    const tag = (base) => `${base}${n++}`;
+
+    if (logoPath) {
+        inputs.push('-i', logoPath);
+        const lg = tag('lg');
+        const ov = tag('ov');
+        fc.push(`[2:v]scale=${Math.round(W * 0.30)}:-1,format=rgba[${lg}]`);
+        fc.push(`[${cur}][${lg}]overlay=(W-w)/2:${Math.round(H * 0.14)}[${ov}]`);
+        cur = ov;
+    }
+
+    const fontOpt = CAPTION_FONT ? `fontfile='${escFilter(CAPTION_FONT)}':` : '';
+    const drawLine = (text, fsPx, yPx, name) => {
+        const f = path.join(tmpDir, `outro-${name}.txt`);
+        fs.writeFileSync(f, String(text || '').replace(/[\r\n]+/g, ' ').slice(0, 90), 'utf8');
+        const dt = tag('dt');
+        fc.push(`[${cur}]drawtext=${fontOpt}textfile='${escFilter(f)}':expansion=none:fontsize=${fsPx}:fontcolor=white:` +
+            `borderw=2:bordercolor=black@0.6:x=(w-text_w)/2:y=${yPx}[${dt}]`);
+        cur = dt;
+    };
+
+    if (title) drawLine(title, Math.max(24, Math.round(H * 0.052)), Math.round(H * 0.56), 'title');
+    if (subtitle) drawLine(subtitle, Math.max(18, Math.round(H * 0.032)), Math.round(H * 0.66), 'sub');
+
+    const args = [...inputs];
+    if (fc.length) args.push('-filter_complex', fc.join(';'));
+    args.push('-map', `[${cur}]`, '-map', '1:a', '-t', String(dur),
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf || 23), '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+        '-movflags', '+faststart', outPath);
+    await runFfmpeg(args, { job });
+};
+
 const renderReelExport = async (project, settings = {}, onProgress = () => {}, req) => {
     const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
     const { W, H, fps, preset, crf } = resolutionFor(settings, tier);
@@ -359,6 +470,8 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
             const res = await renderSceneClip({
                 imgPath: it.imgPath, clipPath: it.clipPath, audioPath: it.audioPath,
                 captionText: settings.captions ? captionTextFor(it.s, settings.captionSource) : '',
+                captionChunks: settings.captions ? captionChunksFor(it.s, settings.captionSource, it.dur) : [],
+                crf,
                 outPath, W, H, fps, durationSec: it.dur,
                 kenBurns: settings.kenBurns !== false,
                 captions: !!settings.captions,
@@ -391,6 +504,52 @@ const renderReelExport = async (project, settings = {}, onProgress = () => {}, r
             await runFfmpeg(['-y', '-i', stitchedPath, '-stream_loop', '-1', '-i', bgmPath,
                 '-filter_complex', `[1:a]volume=${vol.toFixed(2)}[bg];[0:a]volume=1.0[voice];[voice][bg]amix=inputs=2:duration=first:dropout_transition=3[a]`,
                 '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', '-movflags', '+faststart', finalPath], { job });
+        }
+
+        // 4.5) Phase 6B — optional corner brand watermark (top-right, ~13% width, 0.85 opacity).
+        // Logo fetch failure degrades gracefully — export NEVER crashes over branding.
+        let logoPath = '';
+        const wantLogo = settings.brandWatermark && settings.brandLogoUrl;
+        const wantOutro = settings.outroEnabled === true;
+        // Outro card also centers the logo when a brandLogoUrl was supplied.
+        const needLogo = wantLogo || (wantOutro && !!settings.brandLogoUrl);
+        if (needLogo) {
+            if (settings.brandLogoUrl) {
+                try {
+                    const ext = path.extname(new URL(settings.brandLogoUrl).pathname).slice(0, 8) || '.png';
+                    logoPath = path.join(tmpDir, `logo${ext}`);
+                    await downloadToFile(settings.brandLogoUrl, logoPath);
+                } catch (e) {
+                    console.warn('⚠️ Spark brand logo download failed — watermark/outro logo skipped:', e.message);
+                    logoPath = '';
+                }
+            }
+            if (wantLogo && logoPath) {
+                onProgress('Applying brand watermark…', 88);
+                const wmPath = path.join(tmpDir, 'watermarked.mp4');
+                await runFfmpeg(['-y', '-i', finalPath, '-i', logoPath,
+                    '-filter_complex', `[1:v]scale=${Math.max(48, Math.round(W * 0.13))}:-1,format=rgba,colorchannelmixer=aa=0.85[lg];[0:v][lg]overlay=W-w-36:48[v]`,
+                    '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf),
+                    '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', wmPath], { job });
+                finalPath = wmPath;
+            }
+            // 4.6) Phase 6B — 2s luxury brand outro card concatenated at the end.
+            if (wantOutro) {
+                onProgress('Adding brand outro card…', 90);
+                const outroPath = path.join(tmpDir, 'outro.mp4');
+                await renderOutroCard({
+                    outPath: outroPath, W, H, fps, crf, logoPath,
+                    title: settings.outroTitle || project.title || '',
+                    subtitle: settings.outroSubtitle || '', tmpDir, job
+                });
+                const list2 = path.join(tmpDir, 'concat-outro.txt');
+                fs.writeFileSync(list2,
+                    `file '${finalPath.replace(/'/g, "'\\''")}'\nfile '${outroPath.replace(/'/g, "'\\''")}'`, 'utf8');
+                const withOutro = path.join(tmpDir, 'final-outro.mp4');
+                await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', list2,
+                    '-c', 'copy', '-movflags', '+faststart', withOutro], { job });
+                finalPath = withOutro;
+            }
         }
 
         // 5) SRT captions (always generated from scene timings)
@@ -483,4 +642,4 @@ const exportDubbedMp4 = async (project, settings = {}, onProgress = () => {}, re
     }
 };
 
-module.exports = { renderReelExport, exportDubbedMp4, renderSceneClip, probeDuration, ffmpegBin, cancelExport, isExportCancelled, probeFilters };
+module.exports = { renderReelExport, exportDubbedMp4, renderSceneClip, renderOutroCard, probeDuration, ffmpegBin, cancelExport, isExportCancelled, probeFilters, captionChunksFor, buildSrt };

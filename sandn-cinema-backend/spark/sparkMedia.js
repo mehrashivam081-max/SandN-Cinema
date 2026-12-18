@@ -666,11 +666,15 @@ const fetchPollinationsImage = async (prompt, seed) => {
  */
 const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
     const prompt = buildVisualPrompt(project, scene);
-    const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+    // Phase 6B — hybrid engine override wins over project tier: 'ECO' forces the
+    // free chain (B-roll must never burn Pro credits), 'PRO' forces the paid chain.
+    const tier = opts.forceEco ? 'ECO_FREE' : (opts.forcePro ? 'PRO_PAID' : (project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE'));
     const seed = Number(opts.seed) || ((Number(scene.sceneNumber) || 1) * 7919 + (Date.now() % 997));
     const saveImage = async (buffer, contentType = 'image/png', providerUsed = '') => {
         const saved = await saveBuffer(buffer, { folder: 'spark/scenes', ext: extFromMime(contentType, ''), contentType, req, filename: `scene-${scene.sceneNumber || 'x'}` });
-        return { imageUrl: saved.url, providerUsed, storage: saved.provider };
+        // Phase 6A — surface a visible notice when paid Fal was skipped on auth/billing.
+        const notice = falFatal ? `Fal.ai skipped (${falFatal.message}) — Eco engine used` : '';
+        return { imageUrl: saved.url, providerUsed, storage: saved.provider, notice };
     };
 
     // Collect EVERY provider's exact failure so the scene error is fully diagnosable.
@@ -689,6 +693,7 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
     if (!process.env.POLLINATIONS_API_KEY) providerErrors.push('Pollinations: POLLINATIONS_API_KEY not set (skipped — free endpoint is rate-limited)');
 
     // ---- PRO ONLY: paid providers first. ECO tier can NEVER reach this block. ----
+    let falFatal = null; // Phase 6A — 401/403 kills the whole Fal chain, Eco still runs
     if (tier === 'PRO_PAID') {
         // 1) Fal.ai Kontext — face-locked character consistency (up to 2 manual faces/scene).
         const { manualFaces } = sceneCast(project, scene);
@@ -720,21 +725,21 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
                         aspect_ratio: '9:16'
                     }, { timeoutMs: 120000, pollMs: 3000 });
                     return await downloadKontext(data, 'fal-kontext-multi');
-                } catch (e) { note('FalKontextMulti', e); }
+                } catch (e) { note('FalKontextMulti', e); if (e.fatal) falFatal = e; }
                 // Graceful fallback: single-reference Kontext on the primary face.
-                for (const modelId of kontextModels) {
+                for (const modelId of falFatal ? [] : kontextModels) {
                     try {
                         const data = await falQueueRun(modelId, singleBody(c1), { timeoutMs: 120000, pollMs: 3000 });
                         return await downloadKontext(data, 'fal-kontext');
-                    } catch (e) { note('FalKontext', e); }
+                    } catch (e) { note('FalKontext', e); if (e.fatal) falFatal = e; }
                 }
             } else {
                 // Case B — single manual face (also covers legacy characterRefUrl).
-                for (const modelId of kontextModels) {
+                for (const modelId of falFatal ? [] : kontextModels) {
                     try {
                         const data = await falQueueRun(modelId, singleBody(manualFaces[0]), { timeoutMs: 120000, pollMs: 3000 });
                         return await downloadKontext(data, 'fal-kontext');
-                    } catch (e) { note('FalKontext', e); }
+                    } catch (e) { note('FalKontext', e); if (e.fatal) falFatal = e; }
                 }
             }
         }

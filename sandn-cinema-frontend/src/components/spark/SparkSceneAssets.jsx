@@ -9,6 +9,7 @@ import SparkDirectorPromptBox from './SparkDirectorPromptBox';
 import SparkErrorBoundary from './SparkErrorBoundary';
 import { getProjectReadiness, readinessLabel } from './sparkReadiness';
 import { sparkToast } from './SparkToast';
+import { downloadSparkAsset } from './sparkDownload';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Scene Assets + Queue Editor + Storyboard Preview
@@ -18,6 +19,17 @@ import { sparkToast } from './SparkToast';
 const GOLD = '#D4AF37';
 const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
+// Phase 6B — mirror of backend estimateSceneDurationSec for the mini-timeline.
+const estimateSec = (s = {}) => {
+    const audio = Number(s.audioDurationSec) || 0;
+    if (audio > 0) return Math.max(3, Math.round(audio * 10) / 10);
+    const words = String(s.voiceover || s.onScreenText || '').split(' ').filter(Boolean).length;
+    if (words > 0) return Math.max(4, Math.min(12, Math.round(words / 2.4)));
+    const declared = Number(s.durationSec) || 0;
+    return declared > 0 ? declared : 5;
+};
+const ENGINE_LABEL = { AUTO: 'Auto', ECO: 'Eco ₹0', PRO: 'Pro', EXTERNAL: '3rd-Party' };
+const ENGINE_TONE = { AUTO: '#9aa', ECO: '#7ee2a8', PRO: '#f5d97a', EXTERNAL: '#b79cff' };
 const blankScene = (n) => ({
     sceneNumber: n, durationSec: 6, visualType: 'CINEMATIC_BROLL',
     onScreenText: '', voiceover: '', visualPrompt: '', motionPrompt: '', status: 'pending',
@@ -42,6 +54,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [cardMenu, setCardMenu] = useState(null);       // `${idx}:replace` | `${idx}:more` popover
     const [guideIdx, setGuideIdx] = useState(null);       // Sprint 2 — shared 3rd-party slide-over drawer scene
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
+    const [i2vDismissed, setI2vDismissed] = useState({}); // Phase 6A — sceneIdx -> bool (dismissed amber I2V chip)
+    const [flashIdx, setFlashIdx] = useState(null);      // Phase 6B — mini-timeline click highlight
+    const [engineBusy, setEngineBusy] = useState({});    // Phase 6B — sceneIdx -> true while enginePref PUT in flight
+    const [voiceOpen, setVoiceOpen] = useState(false);    // Phase 6A — collapsible Neural Voice section
+    const [directorOpen, setDirectorOpen] = useState(false); // Phase 6A — collapsible Cinema Director section
     const [editingIdx, setEditingIdx] = useState(null);
     const [draft, setDraft] = useState(null);
     const [previewIdx, setPreviewIdx] = useState(null); // null = player closed
@@ -250,7 +267,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     // Phase 5B — fetch computed scene blueprints (₹0, deterministic).
     // Phase 5C — keyed on a content signature so render-all asset polls don't fire a GET per scene.
-    const bpSig = scenes.map(s => `${s.visualPrompt}|${s.motionPrompt}|${s.voiceover}|${(s.characterKeys || []).join(',')}`).join('~');
+    const bpSig = scenes.map(s => `${s.visualPrompt}|${s.motionPrompt}|${s.voiceover}|${(s.characterKeys || []).join(',')}|${JSON.stringify(s.shotSpec || {})}|${s.enginePref || ''}`).join('~');
     useEffect(() => {
         if (!project?._id || !scenes.length) { setBlueprints([]); return; }
         let alive = true;
@@ -355,6 +372,29 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         return () => { document.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
     }, [cardMenu]);
 
+    // Phase 6A — live batch-render progress: poll render-status every 2.5s so the
+    // sticky bar shows "Rendering scenes — 2/4 done · Scene 3" and cards refresh.
+    useEffect(() => {
+        const kind = busy.all ? 'render-all' : busy.voices ? 'render-voices' : null;
+        if (!kind || !project?._id || !setActiveJob) return;
+        let tick = 0;
+        const t = setInterval(async () => {
+            try {
+                const res = await axios.get(`${sparkBase}/projects/${project._id}/render-status`, { headers: auth() });
+                const d = res.data?.data;
+                if (d) {
+                    setActiveJob(prev => (prev && (prev.type === 'render-all' || prev.type === 'render-voices'))
+                        ? { ...prev, label: `${kind === 'render-all' ? 'Rendering scenes' : 'Re-voicing'} — ${d.done}/${d.total} done${d.generatingIdx != null ? ` · Scene ${d.generatingIdx + 1}` : ''}` }
+                        : prev);
+                }
+                tick += 1;
+                if (tick % 2 === 0) onChanged?.(); // ~5s full refresh so finished cards pop in
+            } catch (e) { /* keep polling */ }
+        }, 2500);
+        return () => clearInterval(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [busy.all, busy.voices, project?._id]);
+
     // Keep the drawer index valid if scenes are deleted/reordered while open.
     useEffect(() => {
         if (guideIdx !== null && guideIdx >= scenes.length) setGuideIdx(null);
@@ -431,6 +471,50 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     };
     const pillStyle = (c) => ({ fontSize: '9px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', color: c, border: '1px solid rgba(255,255,255,0.12)', whiteSpace: 'nowrap' });
 
+    // Phase 6B — per-scene hybrid engine pill: cycles AUTO → ECO → PRO → EXTERNAL.
+    const ENGINE_CYCLE = ['AUTO', 'ECO', 'PRO', 'EXTERNAL'];
+    const cycleEnginePref = async (i) => {
+        if (locked || engineBusy[i]) return;
+        const cur = scenes[i]?.enginePref || 'AUTO';
+        const next = ENGINE_CYCLE[(ENGINE_CYCLE.indexOf(cur) + 1) % ENGINE_CYCLE.length];
+        setEngineBusy(prev => ({ ...prev, [i]: true }));
+        try {
+            await axios.put(`${sparkBase}/projects/${project._id}/scenes/${i}/shot-spec`, { enginePref: next }, { headers: auth() });
+            sparkToast(`⚙️ Scene ${i + 1} engine → ${ENGINE_LABEL[next]}`, 'success');
+            await onChanged?.();
+        } catch (e) {
+            sparkToast(e.response?.data?.message || 'Engine pref save failed', 'error');
+        } finally { setEngineBusy(prev => { const n = { ...prev }; delete n[i]; return n; }); }
+    };
+    const enginePillFor = (s, i) => {
+        const bp = blueprints[i] || {};
+        const pref = s.enginePref || 'AUTO';
+        const eff = bp.effectiveEngine || (pref === 'AUTO' ? 'ECO' : pref);
+        const label = pref === 'AUTO' ? `Auto (${ENGINE_LABEL[eff] || 'Auto'})` : ENGINE_LABEL[pref];
+        return { label, tone: ENGINE_TONE[pref === 'AUTO' ? eff : pref] || '#9aa', eff };
+    };
+
+    // Phase 6B — hybrid breakdown chip next to Render All.
+    const hybridBreakdown = (() => {
+        let eco = 0, pro = 0, ext = 0;
+        scenes.forEach((s, i) => {
+            const eff = (blueprints[i] || {}).effectiveEngine || 'ECO';
+            if (eff === 'PRO') pro++; else if (eff === 'EXTERNAL') ext++; else eco++;
+        });
+        const parts = [];
+        if (eco) parts.push(`${eco} Eco (₹0)`);
+        if (pro) parts.push(`${pro} Pro`);
+        if (ext) parts.push(`${ext} 3rd-Party kept`);
+        return parts.join(' · ');
+    })();
+
+    // Phase 6B — mini-timeline: contiguous blocks with readiness dots; click scrolls + flashes the card.
+    const reelDur = scenes.reduce((a, s) => a + (blueprints[scenes.indexOf(s)]?.durationSec || estimateSec(s)), 0);
+    const scrollToScene = (i) => {
+        const el = document.getElementById(`spark-scene-card-${i}`);
+        if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setFlashIdx(i); setTimeout(() => setFlashIdx(f => (f === i ? null : f)), 1600); }
+    };
+
     // Highlight "Re-render All Voices" when picker settings drifted from rendered audio.
     const voicesStale = scenes.some(s => {
         if (!s.audioUrl) return !!(s.voiceover || s.onScreenText);
@@ -463,6 +547,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     <button onClick={renderAll} disabled={locked} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: locked ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: locked ? 0.6 : 1 }}>
                         {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
                     </button>
+                    {hybridBreakdown && (
+                        <span title="Per-scene hybrid engine plan — EXTERNAL scenes keep your 3rd-party assets untouched" style={{ alignSelf: 'center', fontSize: '10px', fontWeight: 'bold', color: '#cfe3ff', background: 'rgba(120,160,255,0.1)', border: '1px solid rgba(120,160,255,0.3)', borderRadius: '999px', padding: '5px 11px', whiteSpace: 'nowrap' }}>
+                            ⚡ {hybridBreakdown}
+                        </span>
+                    )}
                 </div>
             </div>
             )}
@@ -480,9 +569,15 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                 </div>
             )}
 
-            {/* ===== Neural Voice bar: picker + preview + batch re-render ===== */}
+            {/* ===== Phase 6A: collapsible Neural Voice controls (slim summary by default) ===== */}
             {showScenes && (
-            <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
+            <div style={{ marginTop: '12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', overflow: 'hidden' }}>
+                <button onClick={() => setVoiceOpen(v => !v)} disabled={locked} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', padding: '9px 12px', border: 'none', background: 'rgba(212,175,55,0.05)', cursor: locked ? 'not-allowed' : 'pointer', textAlign: 'left' }} title="Expand neural voice controls">
+                    <span style={{ color: GOLD, fontSize: '11.5px', fontWeight: 'bold' }}>🎙️ Neural Voice Controls {voiceOpen ? '▾' : '▸'}</span>
+                    <span style={{ color: '#999', fontSize: '10.5px' }}>{voiceOpts.voice || 'Default voice'}{voiceOpts.rate ? ` · ${voiceOpts.rate > 0 ? '+' : ''}${voiceOpts.rate} rate` : ''}{voiceOpts.pitch ? ` · pitch ${voiceOpts.pitch}` : ''}</span>
+                </button>
+                {voiceOpen && (
+                <div style={{ padding: '10px 12px' }}>
                 <fieldset disabled={locked} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
                     <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
                 </fieldset>
@@ -496,22 +591,57 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     {voicesStale && !locked && <span style={{ fontSize: '10px', color: '#f1c40f', fontWeight: 'bold' }}>Voice settings changed — voices may be stale</span>}
                 </div>
                 <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
+                </div>
+                )}
             </div>
             )}
 
-            {/* ===== Phase 5B: Cinema Master Director prompt box ===== */}
+            {/* ===== Phase 6A: collapsible Cinema Master Director prompt box ===== */}
             {showScenes && (
+            <div style={{ marginTop: '10px' }}>
+                <button onClick={() => setDirectorOpen(v => !v)} disabled={locked} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', padding: '9px 12px', border: `1px solid ${BORDER}`, borderRadius: '10px', background: 'rgba(212,175,55,0.05)', cursor: locked ? 'not-allowed' : 'pointer', textAlign: 'left' }} title="Expand Cinema Master Director prompt tools">
+                    <span style={{ color: GOLD, fontSize: '11.5px', fontWeight: 'bold' }}>🎬 Cinema Master Director {directorOpen ? '▾' : '▸'}</span>
+                    <span style={{ color: '#999', fontSize: '10.5px' }}>{project?.masterDirectorPrompt ? 'Prompt saved — ready for render' : '15s master prompt + cinema render (Pro)'}</span>
+                </button>
+                {directorOpen && (
                 <SparkErrorBoundary>
-                    <SparkDirectorPromptBox project={project} sparkBase={sparkBase} getToken={getToken} locked={locked} onChanged={onChanged} setActiveJob={setActiveJob} />
+                    <SparkDirectorPromptBox project={project} sparkBase={sparkBase} getToken={getToken} locked={locked} onChanged={onChanged} setActiveJob={setActiveJob} onOpenGuide={setGuideIdx} />
                 </SparkErrorBoundary>
+                )}
+            </div>
             )}
             {showScenes && message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
+
+            {/* ===== Phase 6B: Step 3 mini-timeline filmstrip ===== */}
+            {showScenes && scenes.length > 1 && (
+                <div style={{ marginTop: '12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px', padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', overflowX: 'auto' }}>
+                        {scenes.map((s, i) => {
+                            const dur = blueprints[i]?.durationSec || estimateSec(s);
+                            const pct = reelDur > 0 ? Math.max(6, (dur / reelDur) * 100) : 100 / scenes.length;
+                            const b = badgeFor(s);
+                            const dot = s.externalAssetSource ? '#b79cff' : (b.c === '#7ee2a8' ? '#7ee2a8' : b.c === '#f1c40f' ? '#f1c40f' : '#666');
+                            return (
+                                <button key={i} onClick={() => scrollToScene(i)} disabled={locked}
+                                    style={{ flex: `0 0 ${pct}%`, minWidth: '52px', padding: '5px 6px', border: 'none', borderRadius: '7px', cursor: locked ? 'not-allowed' : 'pointer',
+                                        background: flashIdx === i ? 'rgba(212,175,55,0.22)' : 'rgba(255,255,255,0.04)',
+                                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px', transition: 'background 0.3s' }}
+                                    title={`Scene #${s.sceneNumber || i + 1} · ${dur}s · ${b.t} — click to jump`}>
+                                    <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: dot }} />
+                                    <span style={{ fontSize: '9px', fontWeight: 'bold', color: '#ccc', whiteSpace: 'nowrap' }}>#{s.sceneNumber || i + 1} · {dur}s</span>
+                                </button>
+                            );
+                        })}
+                        <span style={{ marginLeft: 'auto', flexShrink: 0, fontSize: '10px', fontWeight: 'bold', color: GOLD, whiteSpace: 'nowrap', paddingLeft: '8px' }}>⏱ Total: {Math.round(reelDur * 10) / 10}s</span>
+                    </div>
+                </div>
+            )}
 
             {/* ===== Scene cards grid ===== */}
             {showScenes && (
             <div className="spark-scene-grid">
                 {scenes.map((s, i) => (
-                    <div key={i} style={{ background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative' }}>
+                    <div key={i} id={`spark-scene-card-${i}`} style={{ background: '#0B0B0E', border: `1px solid ${flashIdx === i ? GOLD : BORDER}`, borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative', transition: 'border-color 0.4s, box-shadow 0.4s', boxShadow: flashIdx === i ? '0 0 0 2px rgba(212,175,55,0.35)' : 'none' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>#{s.sceneNumber || i + 1}</span>
                             <span style={{ fontSize: '10px', fontWeight: 'bold', color: badgeFor(s).c }}>{badgeFor(s).t}</span>
@@ -520,7 +650,13 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     <span style={{ display: 'inline-block', width: '6px', height: '6px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate' }} />AI VIDEO…
                                 </span>
                             )}
-                            {s.videoStatus === 'FAILED' && <span style={{ fontSize: '9px', fontWeight: 'bold', color: '#ff9d9d' }}>AI VIDEO FAIL</span>}
+                            {/* Phase 6A — optional I2V failure never masks a valid static visual */}
+                            {s.videoStatus === 'FAILED' && (s.imageUrl || s.videoClipUrl) && !i2vDismissed[i] && (
+                                <span style={{ fontSize: '9px', fontWeight: 'bold', color: '#f1c40f', background: 'rgba(241,196,15,0.1)', border: '1px solid rgba(241,196,15,0.35)', borderRadius: '10px', padding: '2px 7px', whiteSpace: 'nowrap' }} title={s.videoErrorMessage || 'AI animation skipped'}>
+                                    ⚠ I2V skipped{ /403|401|credit|billing|auth/i.test(s.videoErrorMessage || '') ? ' (Fal 403)' : '' } — static image intact
+                                    <button onClick={() => setI2vDismissed(prev => ({ ...prev, [i]: true }))} style={{ border: 'none', background: 'transparent', color: '#f1c40f', cursor: 'pointer', fontSize: '10px', padding: '0 0 0 4px' }} title="Dismiss">✕</button>
+                                </span>
+                            )}
                         </div>
 
                         {/* Phase 4.5 — cast chips for this scene */}
@@ -592,6 +728,12 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                 <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
                                     <span className={visualPill(s).cls || ''} style={pillStyle(visualPill(s).c)} title="Visual engine that created this scene's image/clip">{visualPill(s).t}</span>
                                     {s.audioUrl && <span className="spark-pill-voice" style={pillStyle(voicePill(s).c)} title="Voice engine + duration">{voicePill(s).t}</span>}
+                                    {/* Phase 6B — hybrid engine pref: click to cycle AUTO → ECO → PRO → 3rd-Party */}
+                                    <button onClick={() => cycleEnginePref(i)} disabled={locked || engineBusy[i]}
+                                        title={`Render engine for this scene — currently ${enginePillFor(s, i).label}. Click to cycle. EXTERNAL keeps 3rd-party assets safe.`}
+                                        style={{ ...pillStyle(enginePillFor(s, i).tone), border: 'none', cursor: locked || engineBusy[i] ? 'not-allowed' : 'pointer', opacity: engineBusy[i] ? 0.6 : 1 }}>
+                                        ⚙️ {engineBusy[i] ? '…' : enginePillFor(s, i).label}
+                                    </button>
                                     {castDrift(s) && (
                                         <button onClick={() => renderScene(i)} disabled={locked} className="spark-cast-drift" title="Cast changed since this visual was rendered — click to re-render and sync faces" style={{ border: 'none', cursor: locked ? 'not-allowed' : 'pointer' }}>
                                             🔄 Cast updated — Re-render to sync
@@ -613,6 +755,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     onOpen={() => setGuideIdx(i)}
                                 />
                                 </SparkErrorBoundary>
+                                {s.providerNotice && <div style={{ fontSize: '10px', color: '#f1c40f', fontWeight: 'bold' }}>⚠ {s.providerNotice}</div>}
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {(s.errorMessage || s.videoErrorMessage) && (
                                     <div>
@@ -653,7 +796,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     <button onClick={() => renderVoiceOnly(i)} disabled={locked} style={{ ...miniBtn, color: '#7ec8ff', whiteSpace: 'nowrap' }} title="Re-render voiceover only — keeps current image/clip">
                                         {busy[`vo-${i}`] === 'voice' ? '⏳' : '🎙️ Redo Voice'}
                                     </button>
-                                    {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ ...miniBtn, textDecoration: 'none', whiteSpace: 'nowrap' }} title="Download MP3">⬇ MP3</a>}
+                                    {s.audioUrl && <button onClick={() => downloadSparkAsset(s.audioUrl, `spark-voiceover-${i + 1}.mp3`, { sparkBase, getToken })} style={{ ...miniBtn, whiteSpace: 'nowrap' }} title="Download MP3 via secure proxy">⬇ MP3</button>}
                                 </div>
 
                                 {/* ===== Zone 3 — Footer strip: Edit · 3rd-Party · ⋯ More ▾ ===== */}
@@ -669,8 +812,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                                 )}
                                                 <button onClick={() => { setCardMenu(null); moveScene(i, -1); }} style={menuItem} disabled={i === 0 || locked}>↑ Move Up</button>
                                                 <button onClick={() => { setCardMenu(null); moveScene(i, 1); }} style={menuItem} disabled={i === scenes.length - 1 || locked}>↓ Move Down</button>
-                                                {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ ...menuItem, textDecoration: 'none' }}>⬇ Download Visual</a>}
-                                                {s.videoClipUrl && <a href={s.videoClipUrl} download={`spark-clip-${i + 1}.mp4`} style={{ ...menuItem, textDecoration: 'none' }}>⬇ Download Clip</a>}
+                                                {s.imageUrl && <button onClick={() => { setCardMenu(null); downloadSparkAsset(s.imageUrl, `spark-scene-${i + 1}.png`, { sparkBase, getToken }); }} style={menuItem}>⬇ Download Visual</button>}
+                                                {s.videoClipUrl && <button onClick={() => { setCardMenu(null); downloadSparkAsset(s.videoClipUrl, `spark-clip-${i + 1}.mp4`, { sparkBase, getToken }); }} style={menuItem}>⬇ Download Clip</button>}
                                                 <button onClick={() => { setCardMenu(null); deleteScene(i); }} style={{ ...menuItem, color: '#ff9d9d' }} disabled={locked}>🗑 Delete Scene</button>
                                             </div>
                                         )}
@@ -775,6 +918,8 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                         onNext={() => setGuideIdx(i => Math.min(scenes.length - 1, i + 1))}
                         onUploadExternalImage={uploadExternalImage}
                         onUploadExternalClip={uploadExternalClip}
+                        sparkBase={sparkBase}
+                        getToken={getToken}
                     />
                 </SparkErrorBoundary>
             )}

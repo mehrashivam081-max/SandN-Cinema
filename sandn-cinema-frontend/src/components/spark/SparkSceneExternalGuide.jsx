@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { sparkToast } from './SparkToast';
+import { downloadSparkAsset } from './sparkDownload';
 
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 5B/2C Per-Scene 3rd-Party Guided Mode
@@ -30,6 +31,11 @@ const normBp = (blueprint) => {
         chars: Array.isArray(bp.taggedCharacters) ? bp.taggedCharacters : [],
         bestExternal: Array.isArray(rec.bestExternal) ? rec.bestExternal : [],
         rec,
+        shotSpec: (bp.shotSpec && typeof bp.shotSpec === 'object') ? bp.shotSpec : {},
+        durationSec: Number(bp.durationSec) || 0,
+        startSec: bp.startSec, endSec: bp.endSec,
+        enginePref: String(bp.enginePref || 'AUTO'),
+        effectiveEngine: String(bp.effectiveEngine || ''),
         imagePrompt: String(bp.sameFaceImagePrompt || bp.finalImagePrompt || ''),
         videoPrompt: String(bp.videoMotionPrompt || ''),
         voiceover: String(bp.voiceover || ''),
@@ -68,7 +74,7 @@ const SparkSceneExternalGuide = ({ scene, blueprint, locked, onOpen, showButton 
 };
 
 // ---------- Shared right slide-over drawer ----------
-const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, locked, onClose, onPrev, onNext, onUploadExternalImage, onUploadExternalClip }) => {
+const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, locked, onClose, onPrev, onNext, onUploadExternalImage, onUploadExternalClip, sparkBase, getToken }) => {
     const [part, setPart] = useState(0);
     const [done, setDone] = useState({});
     const [confirmed, setConfirmed] = useState(false);
@@ -93,6 +99,20 @@ const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, l
     const sceneTitle = String(scene.onScreenText || '').slice(0, 42) || `Scene #${sceneIndex + 1}`;
     const thumb = scene.imageUrl || scene.videoClipUrl || scene.assetUrl || '';
 
+    // Phase 6B — compact shot-spec chip row kept in sync with the Shot Director tab.
+    const specEntries = [
+        ['🎥', bp.shotSpec.framing], ['📐', bp.shotSpec.angle], ['🎬', bp.shotSpec.movement],
+        ['💡', bp.shotSpec.lighting], ['✨', bp.shotSpec.microAction], ['🎭', bp.shotSpec.mood],
+        ['⏱', bp.durationSec ? `${bp.durationSec}s${bp.startSec != null && bp.endSec != null ? ` · ${bp.startSec}–${bp.endSec}s` : ''}` : '']
+    ].filter(([, v]) => v);
+    const ShotChips = () => specEntries.length ? (
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+            {specEntries.map(([icon, v], i) => (
+                <span key={i} style={{ fontSize: '9px', fontWeight: 'bold', color: '#cfe3ff', background: 'rgba(120,160,255,0.1)', border: '1px solid rgba(120,160,255,0.28)', borderRadius: '999px', padding: '2px 8px' }}>{icon} {v}</span>
+            ))}
+        </div>
+    ) : null;
+
     const markDone = () => {
         const next = { ...done, [part]: true };
         setDone(next);
@@ -102,16 +122,8 @@ const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, l
 
     const downloadFace = async (c) => {
         if (!c?.refImageUrl) return;
-        try {
-            const res = await fetch(c.refImageUrl);
-            const blob = await res.blob();
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `spark-face-${c.key || 'ref'}.jpg`;
-            a.click();
-            URL.revokeObjectURL(a.href);
-            sparkToast(`⬇ Face ref downloaded: ${c.name}`, 'success');
-        } catch { sparkToast('Face download failed', 'error'); }
+        await downloadSparkAsset(c.refImageUrl, `spark-face-${c.key || 'ref'}.jpg`, { sparkBase, getToken });
+        sparkToast(`⬇ Face ref downloaded: ${c.name}`, 'success');
     };
 
     const handleUpload = (kind, file) => {
@@ -194,6 +206,7 @@ const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, l
                     {/* PART 2 — Same-Face Image Prompt */}
                     {part === 1 && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            <ShotChips />
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                                 <span style={{ fontSize: '12px', color: '#f5d97a', fontWeight: 'bold' }}>🖼️ Step 2 — Same-Face Image Prompt</span>
                                 <span className="spark-tool-chip">9:16 Vertical</span>
@@ -210,12 +223,13 @@ const SparkExternalGuideDrawer = ({ scene, sceneIndex, totalScenes, blueprint, l
                     {/* PART 3 — Video & Voice */}
                     {part === 2 && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                            <span style={{ fontSize: '12px', color: '#7ec8ff', fontWeight: 'bold' }}>🎬 Step 3 — 5s Motion / Video Prompt & Voice (Optional)</span>
+                            <ShotChips />
+                            <span style={{ fontSize: '12px', color: '#7ec8ff', fontWeight: 'bold' }}>🎬 Step 3 — Dynamic-Duration Motion / Video Prompt & Voice (Optional)</span>
                             <div className="spark-prompt-block">{videoPrompt}</div>
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                 <button onClick={() => copyText(bp.videoPrompt || scene.motionPrompt, 'Video Prompt')} disabled={locked} style={{ ...btnStyle, color: '#7ec8ff' }}>📋 Copy Video Prompt</button>
                                 {(scene.audioUrl || bp.audioUrl) && (
-                                    <a href={scene.audioUrl || bp.audioUrl} download={`spark-voiceover-${(scene.sceneNumber || sceneIndex + 1)}.mp3`} style={{ ...btnStyle, textDecoration: 'none' }} title="Download voiceover MP3">⬇ Download Voice MP3</a>
+                                    <button onClick={() => downloadSparkAsset(scene.audioUrl || bp.audioUrl, `spark-voiceover-${(scene.sceneNumber || sceneIndex + 1)}.mp3`, { sparkBase, getToken })} style={btnStyle} title="Download voiceover MP3 via secure proxy">⬇ Download Voice MP3</button>
                                 )}
                             </div>
                             {(scene.voiceover || bp.voiceover) && (

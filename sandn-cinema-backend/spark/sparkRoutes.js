@@ -1,14 +1,15 @@
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const SparkProject = require('./sparkModels');
 const SparkBrandAsset = SparkProject.SparkBrandAsset;
-const { runSparkPipeline, extractCastFromScenes, normalizeCharacters, craftMasterDirectorPrompt } = require('./sparkAiRouter');
-const { attachBlueprints } = require('./sparkToolAdvisor');
+const { runSparkPipeline, extractCastFromScenes, normalizeCharacters, craftMasterDirectorPrompt, craftSceneShotSpecs } = require('./sparkAiRouter');
+const { attachBlueprints, buildSceneBlueprints, buildSceneBlueprint, computeReelDuration, normShotSpec, SHOT_SPEC_KEYS } = require('./sparkToolAdvisor');
 const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES, voicePreview } = require('./sparkMedia');
-const { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel } = require('./sparkRender');
+const { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel, setRenderJob, clearRenderJob } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
 const { renderReelExport, exportDubbedMp4, cancelExport, isExportCancelled } = require('./sparkVideoEngine');
 const { animateScene, animateAllScenes, generateCinemaScene } = require('./sparkVideoAI');
@@ -198,6 +199,9 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     audioDurationSec: Number(s.audioDurationSec) || 0,
     syncedCastVersion: Number(s.syncedCastVersion) || 0,
     externalAssetSource: s.externalAssetSource === true || s.externalAssetSource === 'true',
+    // Phase 6B — hybrid engine pref + shot direction spec
+    enginePref: ['AUTO', 'ECO', 'PRO', 'EXTERNAL'].includes(s.enginePref) ? s.enginePref : 'AUTO',
+    shotSpec: normShotSpec(s.shotSpec || {}),
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -341,6 +345,8 @@ router.put('/projects/:id/approve', async (req, res) => {
                 audioDurationSec: Number(s.audioDurationSec) || 0,
                 syncedCastVersion: Number(s.syncedCastVersion) || 0,
                 externalAssetSource: s.externalAssetSource === true || s.externalAssetSource === 'true',
+                enginePref: ['AUTO', 'ECO', 'PRO', 'EXTERNAL'].includes(s.enginePref) ? s.enginePref : 'AUTO',
+                shotSpec: normShotSpec(s.shotSpec || {}),
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -528,6 +534,7 @@ const applySceneAssets = (scene, assets) => {
     if (assets.audioProviderUsed !== undefined) scene.audioProviderUsed = assets.audioProviderUsed;
     if (assets.audioDurationSec) scene.audioDurationSec = assets.audioDurationSec;
     if (assets.syncedCastVersion !== undefined) scene.syncedCastVersion = assets.syncedCastVersion;
+    if (assets.notice !== undefined) scene.providerNotice = assets.notice; // Phase 6A — Fal fast-fail notice
     scene.status = assets.ok ? 'ready' : 'failed';
     if (!scene.assetUrl && scene.imageUrl) scene.assetUrl = scene.imageUrl;
 };
@@ -552,6 +559,21 @@ const persistVoiceOpts = (scene, opts) => {
     if (opts.pitch) scene.pitch = opts.pitch;
 };
 
+// Phase 6B — per-scene hybrid engine resolution. Blueprint.effectiveEngine already
+// folds enginePref (AUTO -> tool-adaptive ECO/PRO/EXTERNAL). Returns
+// { engine: 'ECO'|'PRO'|'EXTERNAL', skipVisual: bool, engineTier?: 'ECO_FREE'|'PRO_PAID' }.
+const sceneEngineFor = (project, scene, idx) => {
+    const { timeline } = computeReelDuration(project.sceneQueue || []);
+    const bp = buildSceneBlueprint(project, scene, timeline[idx] || {});
+    const engine = bp.effectiveEngine || 'ECO';
+    // EXTERNAL protects any existing/brings-back visual; imageless EXTERNAL scenes
+    // fall back to Eco so they are never stuck without a visual.
+    const hasVisual = !!(scene.imageUrl || scene.videoClipUrl || scene.externalAssetSource);
+    const skipVisual = engine === 'EXTERNAL' && hasVisual;
+    const engineTier = engine === 'PRO' ? 'PRO_PAID' : 'ECO_FREE';
+    return { engine, skipVisual, engineTier };
+};
+
 // POST /api/spark/projects/:id/scenes/:sceneIndex/render  body: { voice, rate, pitch, seed }
 router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
     try {
@@ -564,6 +586,11 @@ router.post('/projects/:id/scenes/:sceneIndex/render', async (req, res) => {
             forceAudio: req.body?.forceAudio !== false,  // Re-render always regenerates TTS unless opted out
             forceImage: req.body?.forceImage !== false   // Re-render always regenerates the AI image unless opted out (preserves custom uploads)
         };
+        const eng = sceneEngineFor(project, scene, idx);
+        // EXTERNAL-protected scenes keep their visual unless the caller explicitly
+        // sends forceImages=true (batch overwrite). Voice still regenerates.
+        opts.skipVisual = eng.skipVisual && req.body?.forceImages !== true;
+        opts.engineTier = eng.engineTier;
         persistVoiceOpts(scene, opts);
         scene.status = 'generating';
         scene.errorMessage = '';
@@ -588,12 +615,20 @@ router.post('/projects/:id/render-all', async (req, res) => {
         const baseOpts = { ...renderOptsFrom(req.body || {}), forceImages: !!req.body?.forceImages }; // opt-in: overwrite custom/AI images
         const batchSeed = Date.now() % 997;
         clearRenderCancel(project._id); // fresh batch starts un-cancelled
+        setRenderJob(project._id, { kind: 'render-all', total: queue.length, done: 0 }); // Phase 6A live progress
+        try {
         for (let i = 0; i < queue.length; i++) {
             if (isRenderCancelled(project._id)) {
                 return res.json({ success: true, message: `Render cancelled — ${i}/${queue.length} scene(s) completed; the rest were preserved.`, data: project, cancelled: true });
             }
             const scene = queue[i];
-            const opts = { ...baseOpts, seed: batchSeed + i * 131, forceImage: baseOpts.forceImages };
+            // Phase 6B — hybrid routing: EXTERNAL keeps 3rd-party visuals safe, ECO/PRO pick the engine.
+            const eng = sceneEngineFor(project, scene, i);
+            const opts = {
+                ...baseOpts, seed: batchSeed + i * 131, forceImage: baseOpts.forceImages,
+                skipVisual: eng.skipVisual,
+                engineTier: eng.engineTier
+            };
             persistVoiceOpts(scene, opts);
             scene.status = 'generating';
             scene.errorMessage = '';
@@ -601,9 +636,11 @@ router.post('/projects/:id/render-all', async (req, res) => {
             const assets = await renderSceneAssets(project, scene, req, opts);
             applySceneAssets(scene, assets);
             await persistScene(project._id, i, scene);
+            setRenderJob(project._id, { kind: 'render-all', total: queue.length, done: i + 1, currentIdx: i }); // Phase 6A — progress lands after EVERY scene
             if (i < queue.length - 1) await new Promise(r => setTimeout(r, 1500)); // polite delay between scenes
         }
         res.json({ success: true, message: `Rendered ${queue.length} scene(s).`, data: project });
+        } finally { clearRenderJob(project._id); }
     } catch (e) {
         console.error('Spark render-all error:', e.message);
         res.status(500).json({ success: false, message: `Render all failed: ${e.message}` });
@@ -1035,10 +1072,14 @@ router.post('/projects/:id/animate-all', async (req, res) => {
 
 const CINEMA_FILM_LOOKS = ['35mm Film', 'Anamorphic Cinema', 'Commercial 4K', 'Handheld Natural'];
 const CINEMA_LANGUAGES = ['Hinglish (Indian)', 'Hindi', 'Indian English', 'American English'];
+// Phase 6B — dynamic duration: AUTO sums real per-scene durations (no 15s cap);
+// CUSTOM uses an explicit positive durationSec.
 const sanitizeCinemaConfig = (cfg = {}, fallback = {}) => ({
-    durationSec: [10, 15].includes(Number(cfg.durationSec)) ? Number(cfg.durationSec) : (Number(fallback.durationSec) || 15),
+    durationMode: cfg.durationMode === 'CUSTOM' || fallback.durationMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO',
+    durationSec: Math.min(600, Math.max(0, Math.round(Number(cfg.durationSec ?? fallback.durationSec) || 0))),
     filmLook: CINEMA_FILM_LOOKS.includes(cfg.filmLook) ? cfg.filmLook : (CINEMA_FILM_LOOKS.includes(fallback.filmLook) ? fallback.filmLook : '35mm Film'),
-    languageAccent: CINEMA_LANGUAGES.includes(cfg.languageAccent) ? cfg.languageAccent : (CINEMA_LANGUAGES.includes(fallback.languageAccent) ? fallback.languageAccent : 'Hinglish (Indian)')
+    languageAccent: CINEMA_LANGUAGES.includes(cfg.languageAccent) ? cfg.languageAccent : (CINEMA_LANGUAGES.includes(fallback.languageAccent) ? fallback.languageAccent : 'Hinglish (Indian)'),
+    continuityAnchor: cleanStr(cfg.continuityAnchor ?? fallback.continuityAnchor ?? '', 500)
 });
 
 // POST /api/spark/projects/:id/director-prompt — craft/refresh master prompt (FREE on Eco)
@@ -1047,14 +1088,17 @@ router.post('/projects/:id/director-prompt', async (req, res) => {
         const project = await findProjectOr404(req, res); if (!project) return;
         const cfg = sanitizeCinemaConfig(req.body?.cinemaConfig || {}, project.cinemaConfig || {});
         const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
-        const { prompt, provider } = await craftMasterDirectorPrompt(project, cfg, tier);
+        const { prompt, provider, config: effCfg } = await craftMasterDirectorPrompt(project, cfg, tier);
         if (!prompt || !prompt.trim()) {
             return res.status(502).json({ success: false, message: 'Director AI returned an empty prompt — all providers produced no usable text. Try again.' });
         }
+        // Phase 6B — persist semantic config: AUTO keeps durationSec=0 (computed live);
+        // CUSTOM stores the explicit seconds. Effective total goes back to the UI.
+        const persistCfg = { ...cfg, durationSec: cfg.durationMode === 'CUSTOM' ? cfg.durationSec : 0 };
         const updated = await SparkProject.findByIdAndUpdate(project._id, {
             $set: {
                 masterDirectorPrompt: prompt,
-                cinemaConfig: cfg,
+                cinemaConfig: persistCfg,
                 directorPromptCastVersion: Number(project.castVersion) || 1
             }
         }, { new: true });
@@ -1062,9 +1106,10 @@ router.post('/projects/:id/director-prompt', async (req, res) => {
             success: true,
             message: `Director prompt crafted via ${provider}.`,
             masterDirectorPrompt: prompt,
-            cinemaConfig: cfg,
+            cinemaConfig: persistCfg,
+            effectiveDurationSec: effCfg?.durationSec || 0,
             directorPromptCastVersion: Number(project.castVersion) || 1,
-            data: updated
+            data: attachBlueprints(updated)
         });
     } catch (e) {
         console.error('Spark director-prompt error:', e.message);
@@ -1095,7 +1140,71 @@ router.put('/projects/:id/director-prompt', async (req, res) => {
     }
 });
 
-// POST /api/spark/projects/:id/generate-cinema — Pro-only 15s cinema render (202 + poll cinemaVideoJob)
+// ---------- Phase 6B: Auto-Direct shot specs + per-scene engine prefs ----------
+
+// POST /api/spark/projects/:id/auto-direct — ONE free LLM call generates tailored
+// shotSpec for every scene + a shared continuityAnchor; saves atomically.
+router.post('/projects/:id/auto-direct', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const queue = project.sceneQueue || [];
+        if (!queue.length) return res.json({ success: false, message: 'No scenes yet — approve a script first.' });
+        const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+        const { shotSpecs, continuityAnchor, provider } = await craftSceneShotSpecs(project, tier);
+        if (!shotSpecs.length) return res.status(502).json({ success: false, message: 'Shot Director returned nothing usable — try again.' });
+
+        // Atomic write: shotSpec per scene + continuityAnchor on cinemaConfig.
+        const updates = shotSpecs.map((sp, i) => ({
+            [`sceneQueue.${i}.shotSpec`]: normShotSpec(sp),
+        }));
+        const $set = Object.assign({}, ...updates);
+        if (continuityAnchor) {
+            $set['cinemaConfig.continuityAnchor'] = continuityAnchor;
+            $set['cinemaConfig.durationMode'] = project.cinemaConfig?.durationMode === 'CUSTOM' ? 'CUSTOM' : 'AUTO';
+        }
+        const updated = await SparkProject.findByIdAndUpdate(project._id, { $set }, { new: true });
+        res.json({
+            success: true,
+            message: `🎯 Shot specs generated for ${shotSpecs.length} scene(s) via ${provider} — Free (Eco ₹0).`,
+            continuityAnchor,
+            data: attachBlueprints(updated)
+        });
+    } catch (e) {
+        console.error('Spark auto-direct error:', e.message);
+        res.status(500).json({ success: false, message: `Auto-direct failed: ${e.message}` });
+    }
+});
+
+// PUT /api/spark/projects/:id/scenes/:idx/shot-spec — update one scene's shotSpec
+// and/or enginePref atomically; returns updated project + fresh blueprints.
+router.put('/projects/:id/scenes/:idx/shot-spec', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const idx = Number(req.params.idx);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        const body = req.body || {};
+        const $set = {};
+        if (body.shotSpec && typeof body.shotSpec === 'object') {
+            $set[`sceneQueue.${idx}.shotSpec`] = normShotSpec(body.shotSpec);
+        }
+        if (body.enginePref !== undefined) {
+            const p = String(body.enginePref).toUpperCase();
+            if (!['AUTO', 'ECO', 'PRO', 'EXTERNAL'].includes(p)) {
+                return res.json({ success: false, message: 'enginePref must be AUTO, ECO, PRO or EXTERNAL.' });
+            }
+            $set[`sceneQueue.${idx}.enginePref`] = p;
+        }
+        if (!Object.keys($set).length) return res.json({ success: false, message: 'Nothing to update.' });
+        const updated = await SparkProject.findByIdAndUpdate(project._id, { $set }, { new: true });
+        res.json({ success: true, message: 'Shot spec saved.', data: attachBlueprints(updated) });
+    } catch (e) {
+        console.error('Spark shot-spec error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to save shot spec.' });
+    }
+});
+
+// POST /api/spark/projects/:id/generate-cinema — Pro-only cinema render (202 + poll cinemaVideoJob)
 router.post('/projects/:id/generate-cinema', async (req, res) => {
     try {
         const project = await findProjectOr404(req, res); if (!project) return;
@@ -1163,14 +1272,23 @@ router.post('/projects/:id/export', async (req, res) => {
         }
         const body = req.body || {};
         const settings = {
-            resolution: ['720p', '1080p', 'auto'].includes(body.resolution) ? body.resolution : 'auto',
+            resolution: ['720p', '1080p'].includes(body.resolution) ? body.resolution : '720p', // Phase 6A — explicit Quality pick; 'auto'/legacy -> fast 720p
             kenBurns: body.kenBurns !== false,
             captions: !!body.captions,
             captionPosition: body.captionPosition === 'center' ? 'center' : 'bottom',
             captionSource: body.captionSource === 'TITLE' ? 'TITLE' : 'VOICEOVER', // Sprint 2
             bgmUrl: cleanStr(body.bgmUrl, 1000),
             bgmVolume: Math.min(0.6, Math.max(0.02, Number(body.bgmVolume) || 0.15)),
-            transitions: body.transitions !== false // subtle 0.25s fades between scenes (default ON)
+            transitions: body.transitions !== false, // subtle 0.25s fades between scenes (default ON)
+            // Phase 6B — brand polish: corner watermark + 2s luxury outro card.
+            brandWatermark: body.brandWatermark === true,
+            brandLogoUrl: (() => {
+                const u = cleanStr(body.brandLogoUrl, 1000);
+                return u && isTrustedSparkMediaUrl(u) ? u : ''; // SSRF-safe: trusted hosts only
+            })(),
+            outroEnabled: body.outroEnabled === true,
+            outroTitle: cleanStr(body.outroTitle, 120),
+            outroSubtitle: cleanStr(body.outroSubtitle, 160)
         };
 
         await setExportJob(project._id, {
@@ -1264,6 +1382,95 @@ router.get('/projects/:id/export-status', async (req, res) => {
     } catch (e) {
         console.error('Spark export-status error:', e.message);
         res.status(500).json({ success: false, message: 'Failed to read export status.' });
+    }
+});
+
+// GET /api/spark/projects/:id/render-status — Phase 6A lightweight live batch progress
+router.get('/projects/:id/render-status', async (req, res) => {
+    try {
+        const project = await SparkProject.findById(req.params.id).select('renderJob sceneQueue').lean();
+        if (!project) return res.json({ success: false, message: 'Project not found.' });
+        const q = project.sceneQueue || [];
+        const done = q.filter(s => s && (s.status === 'ready' || s.status === 'failed' || s.imageUrl || s.audioUrl || s.videoClipUrl)).length;
+        const genIdx = q.findIndex(s => s && s.status === 'generating');
+        res.json({ success: true, data: { kind: project.renderJob?.kind || '', total: q.length, done, generatingIdx: genIdx >= 0 ? genIdx : null, currentIdx: project.renderJob?.currentIdx ?? -1 } });
+    } catch (e) {
+        console.error('Spark render-status error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to read render status.' });
+    }
+});
+
+// Phase 6B — shared trusted-host check for download proxy + export brand logo.
+// Allows: own S3 bucket host/path, Cloudflare R2, Cloudinary, or local /uploads/.
+const isTrustedSparkMediaUrl = (raw) => {
+    const url = String(raw || '');
+    if (!url) return false;
+    if (url.startsWith('/')) return url.startsWith('/uploads/');
+    let u;
+    try { u = new URL(url); } catch { return false; }
+    const host = u.hostname.toLowerCase();
+    const bucket = process.env.AWS_S3_BUCKET || '';
+    const region = process.env.AWS_REGION || 'us-east-1';
+    const isAwsS3 = !!bucket && (
+        host === `${bucket}.s3.${region}.amazonaws.com` ||
+        (host === `s3.${region}.amazonaws.com` && u.pathname.startsWith(`/${bucket}/`)) ||
+        host === `${bucket}.s3.amazonaws.com`
+    );
+    return isAwsS3 || host.endsWith('.r2.cloudflarestorage.com') || host.endsWith('.cloudinary.com');
+};
+
+// GET /api/spark/download?url=&filename= — Phase 6A authenticated media proxy.
+// Fixes cross-origin S3 <a download> navigating the tab away from the app.
+router.get('/download', async (req, res) => {
+    try {
+        const raw = String(req.query.url || '');
+        const filename = String(req.query.filename || 'spark-asset').replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'spark-asset';
+        if (!raw) return res.status(400).json({ success: false, message: 'Missing url parameter.' });
+
+        let stream = null;
+        let contentType = 'application/octet-stream';
+
+        if (raw.startsWith('/')) {
+            // Local uploads only — path-traversal safe.
+            if (!raw.startsWith('/uploads/')) return res.status(400).json({ success: false, message: 'URL not allowed.' });
+            const rel = raw.replace(/^\/+/, '');
+            const fp = path.join(__dirname, '..', rel);
+            const uploadsRoot = path.join(__dirname, '..', 'uploads');
+            if (!fp.startsWith(uploadsRoot) || !fs.existsSync(fp) || !fs.statSync(fp).isFile()) {
+                return res.status(404).json({ success: false, message: 'File not found.' });
+            }
+            stream = fs.createReadStream(fp);
+            const mimeMap = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', srt: 'application/x-subrip' };
+            contentType = mimeMap[path.extname(fp).slice(1).toLowerCase()] || 'application/octet-stream';
+        } else {
+            let u;
+            try { u = new URL(raw); } catch { return res.status(400).json({ success: false, message: 'Invalid URL.' }); }
+            const host = u.hostname.toLowerCase();
+            const bucket = process.env.AWS_S3_BUCKET || '';
+            const region = process.env.AWS_REGION || 'us-east-1';
+            const isAwsS3 = !!process.env.AWS_S3_BUCKET && (
+                host === `${process.env.AWS_S3_BUCKET}.s3.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com` ||
+                host === `s3.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com` && u.pathname.startsWith(`/${process.env.AWS_S3_BUCKET}/`) ||
+                host === `${process.env.AWS_S3_BUCKET}.s3.amazonaws.com`
+            );
+            const isR2 = host.endsWith('.r2.cloudflarestorage.com');
+            const isCloudinary = host.endsWith('.cloudinary.com');
+            if (!isAwsS3 && !isR2 && !isCloudinary) {
+                return res.status(400).json({ success: false, message: 'URL host is not in the allowed media allowlist.' });
+            }
+            const up = await axios.get(raw, { responseType: 'stream', timeout: 60000, maxRedirects: 5, validateStatus: s => s < 400 });
+            stream = up.data;
+            contentType = String(up.headers['content-type'] || contentType).split(';')[0];
+        }
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        stream.on('error', () => { try { res.end(); } catch (e) { /* ignore */ } });
+        stream.pipe(res);
+    } catch (e) {
+        console.error('Spark download error:', e.message);
+        if (!res.headersSent) res.status(500).json({ success: false, message: `Download failed: ${e.message}` });
     }
 });
 

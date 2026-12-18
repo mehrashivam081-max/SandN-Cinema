@@ -31,6 +31,18 @@ const sparkSceneSchema = new mongoose.Schema({
     providerUsed: { type: String, default: '' },
     syncedCastVersion: { type: Number, default: 0 }, // Phase 5A — cast version this scene's visual was rendered against
     externalAssetSource: { type: Boolean, default: false }, // Phase 5B — asset brought back from a 3rd-party AI tool
+    providerNotice: { type: String, default: '' }, // Phase 6A — visible notice e.g. "Fal.ai skipped (HTTP 403) — Eco engine used"
+    // Phase 6B — per-scene hybrid engine routing + shot direction spec
+    enginePref: { type: String, enum: ['AUTO', 'ECO', 'PRO', 'EXTERNAL'], default: 'AUTO' },
+    shotSpec: {
+        framing: { type: String, default: '' },
+        angle: { type: String, default: '' },
+        movement: { type: String, default: '' },
+        lens: { type: String, default: '' },
+        lighting: { type: String, default: '' },
+        microAction: { type: String, default: '' },
+        mood: { type: String, default: '' }
+    },
     // Phase 2.5 — neural voice settings for the voiceover
     voice: { type: String, default: '' },   // e.g. hi-IN-MadhurNeural
     rate: { type: Number, default: 0 },     // speech rate % (-50..+50), 0 = default
@@ -95,10 +107,13 @@ const sparkProjectSchema = new mongoose.Schema({
     // Phase 5B — 15s Cinema Master Director prompt + optional Pro cinema render
     masterDirectorPrompt: { type: String, default: '' },
     directorPromptCastVersion: { type: Number, default: 0 }, // castVersion the director prompt was crafted against
+    // Phase 6B — dynamic-duration cinema config (AUTO sums real per-scene durations; no 15s cap)
     cinemaConfig: {
-        durationSec: { type: Number, default: 15 },
+        durationMode: { type: String, enum: ['AUTO', 'CUSTOM'], default: 'AUTO' },
+        durationSec: { type: Number, default: 0 }, // 0 = auto-computed; >0 used only when CUSTOM
         filmLook: { type: String, default: '35mm Film' },
-        languageAccent: { type: String, default: 'Hinglish (Indian)' }
+        languageAccent: { type: String, default: 'Hinglish (Indian)' },
+        continuityAnchor: { type: String, default: '' } // shared wardrobe/lighting/color-grade note across all scenes
     },
     cinemaVideoJob: {
         status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED'], default: 'IDLE' },
@@ -120,6 +135,15 @@ const sparkProjectSchema = new mongoose.Schema({
     // Provider usage metadata (no secrets)
     lastProviders: { type: Object, default: {} },
 
+    // Phase 6A — live batch-render progress (render-all / render-voices)
+    renderJob: {
+        kind: { type: String, default: '' },        // 'render-all' | 'render-voices' | ''
+        total: { type: Number, default: 0 },
+        done: { type: Number, default: 0 },
+        currentIdx: { type: Number, default: -1 },
+        updatedAt: { type: Date, default: null }
+    },
+
     // Phase 3 — async MP4 export job state (reel stitch / dubbed video)
     exportJob: {
         status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED', 'CANCELLED'], default: 'IDLE' },
@@ -133,6 +157,12 @@ const sparkProjectSchema = new mongoose.Schema({
         captionsBurned: { type: Boolean, default: false },
         captionsNote: { type: String, default: '' },
         captionSource: { type: String, enum: ['VOICEOVER', 'TITLE'], default: 'VOICEOVER' },
+        // Phase 6B — optional brand polish on the exported MP4
+        brandWatermark: { type: Boolean, default: false },
+        brandLogoUrl: { type: String, default: '' },
+        outroEnabled: { type: Boolean, default: false },
+        outroTitle: { type: String, default: '' },
+        outroSubtitle: { type: String, default: '' },
         updatedAt: { type: Date, default: null }
     },
 
