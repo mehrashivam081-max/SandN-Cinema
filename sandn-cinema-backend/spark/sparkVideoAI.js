@@ -1,0 +1,109 @@
+const axios = require('axios');
+const SparkProject = require('./sparkModels');
+const { saveBuffer } = require('./sparkMedia');
+const { falKeys, falQueueRun, extractMediaUrl } = require('./sparkFal');
+
+// ==========================================
+// ✨ SNEVIO SPARK — Phase 4 Realistic AI Video (Fal.ai I2V)
+// PRO tier only. Image-to-video with auto-failover model chain.
+// All scene updates are atomic findByIdAndUpdate — zero VersionError.
+// ==========================================
+
+const DEFAULT_I2V_MODELS = [
+    'fal-ai/wan-i2v',
+    'fal-ai/kling-video/v2.1/standard/image-to-video',
+    'fal-ai/minimax/hailuo-02/standard/image-to-video'
+];
+const i2vModels = () => {
+    const env = String(process.env.FAL_I2V_MODELS || '').split(',').map(s => s.trim()).filter(Boolean);
+    return env.length ? env : DEFAULT_I2V_MODELS;
+};
+
+// Per-model request body shape differs slightly — keep payloads minimal & compatible.
+const modelBody = (modelId, { imageUrl, prompt }) => {
+    const p = String(prompt || '').slice(0, 500);
+    if (modelId.includes('wan-i2v')) return { image_url: imageUrl, prompt: p, aspect_ratio: '9:16' };
+    if (modelId.includes('kling')) return { image_url: imageUrl, prompt: p, duration: '5', aspect_ratio: '9:16' };
+    return { image_url: imageUrl, prompt: p }; // hailuo & generic
+};
+
+const persistSceneVideo = (projectId, idx, fields) =>
+    SparkProject.findByIdAndUpdate(projectId, { $set: { [`sceneQueue.${idx}.videoClipUrl`]: fields.videoClipUrl ?? '', [`sceneQueue.${idx}.videoProviderUsed`]: fields.videoProviderUsed || '', [`sceneQueue.${idx}.videoStatus`]: fields.videoStatus, [`sceneQueue.${idx}.videoErrorMessage`]: fields.videoErrorMessage || '' } });
+
+const setVideoStatus = (projectId, idx, status, extra = {}) =>
+    SparkProject.findByIdAndUpdate(projectId, { $set: { [`sceneQueue.${idx}.videoStatus`]: status, ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [`sceneQueue.${idx}.${k}`, v])) } });
+
+/**
+ * Animate one scene: imageUrl -> realistic 5s MP4 via Fal I2V failover chain.
+ * Updates sceneQueue[idx] atomically. Never throws — failures land in videoStatus/videoErrorMessage.
+ */
+const animateScene = async (projectId, sceneIndex, req) => {
+    const project = await SparkProject.findById(projectId);
+    if (!project) return { ok: false, error: 'Project not found' };
+    const idx = Number(sceneIndex);
+    const scene = project.sceneQueue?.[idx];
+    if (!scene) return { ok: false, error: 'Scene not found' };
+    if (!scene.imageUrl) return { ok: false, error: 'Scene has no keyframe image to animate.' };
+
+    const prompt = String(scene.motionPrompt || scene.visualPrompt || scene.onScreenText || 'subtle cinematic motion, photorealistic').slice(0, 500);
+    const models = i2vModels();
+    const errors = [];
+
+    for (const modelId of models) {
+        try {
+            const data = await falQueueRun(modelId, modelBody(modelId, { imageUrl: scene.imageUrl, prompt }), { timeoutMs: 180000, pollMs: 3000 });
+            const videoUrl = extractMediaUrl(data);
+            if (!videoUrl) throw new Error(`${modelId}: no video URL in response`);
+
+            // Download MP4 bytes -> permanent S3 spark/clips/
+            const res = await axios.get(videoUrl, { responseType: 'arraybuffer', timeout: 180000, maxContentLength: 200 * 1024 * 1024 });
+            const buf = Buffer.from(res.data || []);
+            if (buf.length < 10000) throw new Error(`${modelId}: downloaded clip failed validation (${buf.length} bytes)`);
+            const saved = await saveBuffer(buf, { folder: 'spark/clips', ext: 'mp4', contentType: 'video/mp4', req, filename: `i2v-${projectId}-s${idx + 1}` });
+
+            await persistSceneVideo(projectId, idx, {
+                videoClipUrl: saved.url,
+                videoProviderUsed: modelId,
+                videoStatus: 'READY',
+                videoErrorMessage: ''
+            });
+            console.log(`🎬 Spark I2V READY — scene ${idx + 1} via ${modelId}`);
+            return { ok: true, videoClipUrl: saved.url, providerUsed: modelId };
+        } catch (e) {
+            errors.push(`${modelId}: ${e.message}`);
+            console.warn(`⚠️ Spark I2V ${modelId} failed:`, e.message);
+        }
+    }
+
+    await persistSceneVideo(projectId, idx, {
+        videoClipUrl: scene.videoClipUrl || '',
+        videoProviderUsed: scene.videoProviderUsed || '',
+        videoStatus: 'FAILED',
+        videoErrorMessage: errors.join(' | ').slice(0, 800)
+    });
+    return { ok: false, error: errors.join(' | ') };
+};
+
+/**
+ * Animate all eligible scenes sequentially (skips scenes that already have
+ * videoClipUrl unless force=true). Runs in background — never blocks the request.
+ */
+const animateAllScenes = async (projectId, { force = false } = {}, req) => {
+    const project = await SparkProject.findById(projectId);
+    if (!project) return;
+    const queue = project.sceneQueue || [];
+    for (let i = 0; i < queue.length; i++) {
+        const s = queue[i];
+        if (!s?.imageUrl) continue;
+        if (s.videoClipUrl && !force) continue;
+        try {
+            await setVideoStatus(projectId, i, 'GENERATING');
+            await animateScene(projectId, i, req);
+        } catch (e) {
+            console.warn(`⚠️ Spark animate-all scene ${i + 1} error:`, e.message);
+        }
+        await new Promise(r => setTimeout(r, 1200)); // polite delay between paid generations
+    }
+};
+
+module.exports = { animateScene, animateAllScenes, i2vModels };

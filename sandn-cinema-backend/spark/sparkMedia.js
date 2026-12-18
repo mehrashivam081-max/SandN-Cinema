@@ -11,6 +11,7 @@ try {
 } catch (e) { /* ffmpeg path optional */ }
 
 const { keyPool, cfAccounts, isCooling, markCooldown, withKeyRotation, isCooldownWorthy, httpStatus, errorDetail } = require('./sparkFailover');
+const { falKeys, falQueueRun, extractMediaUrl } = require('./sparkFal');
 // ==========================================
 // ✨ SNEVIO SPARK — Phase 2 Media Engine
 // Isolated storage / transcription / TTS / image helpers.
@@ -340,18 +341,43 @@ const textToSpeech = async (text, { language = 'hinglish', tier = 'ECO_FREE', vo
 // ---------- Scene visual generation ----------
 
 // Enforced on EVERY image provider so free models never drift into glamour/collage outputs.
-const IMAGE_STYLE_SUFFIX = 'single full-bleed 9:16 vertical cinematic photo, modest clothing, photorealistic, no collage, no split screen, no text, no watermark';
+const IMAGE_STYLE_SUFFIX = 'single full-bleed 9:16 vertical cinematic photo, authentic modern Indian studio or festive attire, bright cinematic warm lighting, natural candid expression, sharp focus, photorealistic, no collage, no split screen, no text, no watermark';
 
-// Short & sharp prompt (~40-65 words): scene visualPrompt leads, style guard is concise.
-// We deliberately do NOT dump the whole Project Bible into image models.
+// ---------- Phase 4.5 — cast resolution ----------
+// Resolve which cast members appear in a scene. Falls back to the legacy
+// single characterRefUrl as one implicit MAIN manual character.
+const sceneCast = (project, scene = {}) => {
+    const chars = Array.isArray(project.characters) ? project.characters : [];
+    const keys = Array.isArray(scene.characterKeys) ? scene.characterKeys : [];
+    const byKey = new Map(chars.map(c => [c.key, c]));
+    let tagged = keys.map(k => byKey.get(k)).filter(Boolean);
+    if (!tagged.length && chars.length) {
+        // No explicit tags — treat MAIN characters as present (safest default for single/two-hander reels).
+        tagged = chars.filter(c => c.role === 'MAIN').slice(0, 2);
+    }
+    // Legacy fallback: characterRefUrl with no cast array = one implicit MAIN manual face.
+    if (!tagged.length && project.characterRefUrl) {
+        tagged = [{ key: 'main', name: project.characterName || 'Main Character', role: 'MAIN', appearanceDesc: '', faceMode: 'MANUAL', refImageUrl: project.characterRefUrl }];
+    }
+    const manualFaces = tagged.filter(c => c.faceMode === 'MANUAL' && c.refImageUrl).slice(0, 2);
+    return { tagged: tagged.slice(0, 4), manualFaces };
+};
+
+// Short & sharp prompt (~50-75 words): scene visualPrompt leads, cast anchors keep
+// faces/outfits coherent, style guard is concise. We do NOT dump the whole Bible.
 const buildVisualPrompt = (project, scene = {}) => {
     const b = project.projectBible || {};
     const subject = String(scene.visualPrompt || scene.onScreenText || scene.voiceover || 'cinematic b-roll').replace(/\s+/g, ' ').trim();
     const style = String(b.visualStyle || 'premium editorial photography').replace(/\s+/g, ' ').trim();
-    const character = b.characterName ? `featuring ${String(b.characterName).replace(/\s+/g, ' ').trim()}` : '';
+    const { tagged } = sceneCast(project, scene);
+    const anchors = tagged
+        .map(c => `${c.name || 'character'}: ${String(c.appearanceDesc || '').replace(/\s+/g, ' ').trim()}`.trim())
+        .filter(a => a.length > 3)
+        .join('; ');
+    const character = anchors ? `characters — ${anchors}` : (b.characterName ? `featuring ${String(b.characterName).replace(/\s+/g, ' ').trim()}` : '');
     const setting = b.familySafeRomanticMode === false ? 'Indian premium setting' : 'warm Indian family-safe setting';
-    const core = `${subject}. ${style}, ${character}, ${setting}, cinematic lighting, shallow depth of field, 9:16 vertical reel frame`.replace(/\s+/g, ' ').trim();
-    return `${core.slice(0, 460)}, ${IMAGE_STYLE_SUFFIX}`;
+    const core = `${subject}. ${style}, ${character}, ${setting}, cinematic lighting, shallow depth of field, 9:16 vertical reel frame`.replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
+    return `${core.slice(0, 520)}, ${IMAGE_STYLE_SUFFIX}`;
 };
 
 const openAiImage = async (prompt) => {
@@ -659,8 +685,57 @@ const generateSceneImage = async (project, scene = {}, req, opts = {}) => {
     if (!hasKeys(['PEXELS_API_KEYS', 'PEXELS_API_KEY'])) providerErrors.push('Pexels: PEXELS_API_KEY not set');
     if (!process.env.POLLINATIONS_API_KEY) providerErrors.push('Pollinations: POLLINATIONS_API_KEY not set (skipped — free endpoint is rate-limited)');
 
-    // ---- PRO ONLY: paid provider first. ECO tier can NEVER reach this block. ----
+    // ---- PRO ONLY: paid providers first. ECO tier can NEVER reach this block. ----
     if (tier === 'PRO_PAID') {
+        // 1) Fal.ai Kontext — face-locked character consistency (up to 2 manual faces/scene).
+        const { manualFaces } = sceneCast(project, scene);
+        if (manualFaces.length && falKeys().length) {
+            const downloadKontext = async (data, providerUsed) => {
+                const imgUrl = extractMediaUrl(data);
+                if (!imgUrl) throw new Error('no image URL in response');
+                const imgRes = await axios.get(imgUrl, { responseType: 'arraybuffer', timeout: 90000, maxContentLength: 40 * 1024 * 1024 });
+                const buf = Buffer.from(imgRes.data || []);
+                if (buf.length < 5000) throw new Error(`image failed validation (${buf.length} bytes)`);
+                const ct = String(imgRes.headers['content-type'] || 'image/png').split(';')[0];
+                return saveImage(buf, ct, providerUsed);
+            };
+            const kontextModels = [process.env.FAL_CHARACTER_MODEL || 'fal-ai/flux-pro/kontext', 'fal-ai/flux-kontext/dev'];
+            const singleBody = (face, extra = '') => ({
+                image_url: face.refImageUrl,
+                prompt: `${prompt} — keep the exact same person, face and identity as the reference image (this is ${face.name || 'the main character'}), new pose and scene.${extra}`.slice(0, 900),
+                aspect_ratio: '9:16'
+            });
+
+            if (manualFaces.length >= 2) {
+                // Case C — dual-face multi-reference Kontext.
+                const [c1, c2] = manualFaces;
+                const multiModel = process.env.FAL_MULTI_CHARACTER_MODEL || 'fal-ai/flux-pro/kontext/max/multi';
+                try {
+                    const data = await falQueueRun(multiModel, {
+                        image_urls: [c1.refImageUrl, c2.refImageUrl],
+                        prompt: `${prompt} — The person in the first reference image is ${c1.name || 'character 1'}; the person in the second reference image is ${c2.name || 'character 2'}. Preserve both exact faces and identities, new pose and scene.`.slice(0, 900),
+                        aspect_ratio: '9:16'
+                    }, { timeoutMs: 120000, pollMs: 3000 });
+                    return await downloadKontext(data, 'fal-kontext-multi');
+                } catch (e) { note('FalKontextMulti', e); }
+                // Graceful fallback: single-reference Kontext on the primary face.
+                for (const modelId of kontextModels) {
+                    try {
+                        const data = await falQueueRun(modelId, singleBody(c1), { timeoutMs: 120000, pollMs: 3000 });
+                        return await downloadKontext(data, 'fal-kontext');
+                    } catch (e) { note('FalKontext', e); }
+                }
+            } else {
+                // Case B — single manual face (also covers legacy characterRefUrl).
+                for (const modelId of kontextModels) {
+                    try {
+                        const data = await falQueueRun(modelId, singleBody(manualFaces[0]), { timeoutMs: 120000, pollMs: 3000 });
+                        return await downloadKontext(data, 'fal-kontext');
+                    } catch (e) { note('FalKontext', e); }
+                }
+            }
+        }
+        // 2) OpenAI gpt-image-1
         if (hasKeys(['OPENAI_API_KEYS', 'OPENAI_API_KEY'])) {
             try {
                 const buffer = await openAiImage(prompt);

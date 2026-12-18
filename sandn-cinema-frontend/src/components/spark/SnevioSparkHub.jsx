@@ -302,7 +302,7 @@ const SparkHub = ({ apiBase, getToken }) => {
                         ))}
                     </div>
                     <div style={{ display: 'flex', gap: '6px' }}>
-                        {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}
+                        {providerBadge('gemini')}{providerBadge('groq')}{providerBadge('openai')}{providerBadge('fal')}
                     </div>
                 </div>
             </div>

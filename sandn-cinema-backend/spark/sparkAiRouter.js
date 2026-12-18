@@ -97,7 +97,8 @@ Return STRICT JSON:
       "whyItWorks": "why this angle converts studios",
       "hookLine": "the exact 3-second scroll-stopping opening line",
       "fullScript": "full 15-30s voiceover script with [scene] cues",
-      "scenes": [{"sceneNumber":1,"durationSec":6,"visualType":"CINEMATIC_BROLL","onScreenText":"...","voiceover":"...","visualPrompt":"..."}],
+      "characters": [{"key":"studio_owner","name":"Studio Owner","role":"MAIN","appearanceDesc":"35yo Indian man, short beard, navy blazer, warm confident smile"}],
+      "scenes": [{"sceneNumber":1,"durationSec":6,"visualType":"CINEMATIC_BROLL","onScreenText":"...","voiceover":"...","visualPrompt":"...","motionPrompt":"10-18 word camera + subject action for image-to-video, e.g. slow dolly-in, subject smiles and looks at camera","characterKeys":["studio_owner"]}],
       "socialMediaKit": {
         "instagramReels": {"hook":"...","caption":"...","hashtags":["#snevio"],"pinnedComment":"...","cta":"..."},
         "youtubeShorts": {"titles":["...","...","..."],"description":"...","tags":["..."]},
@@ -122,7 +123,9 @@ ${bible.continuitySummary ? `- Continuity: ${bible.continuitySummary}` : ''}
 
 TASK: Turn this long story into a cinematic short-video scene queue.
 - Auto-split into 5–8 second scenes (aim 6-12 scenes)
-- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style)
+- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style), motionPrompt (10–18 words: realistic subject movement + subtle camera motion for image-to-video), characterKeys (array of character keys appearing in that scene, ordered by prominence)
+- ALSO auto-detect the CAST: return a top-level "characters" array — one entry per DISTINCT human character in the story: {key (short snake_case id like 'bride','father'), name, role ('MAIN' for protagonist(s), 'SUPPORTING' for others), appearanceDesc (ONE concise visual anchor line: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent across every scene they appear in)}.
+- Every scene's characterKeys MUST reference keys from your characters array. Scenes with no people get [].
 - If story has non-family-friendly romantic content, transform it into tasteful cinematic family-safe emotion per guardrails.
 - ALSO produce ONE story option card (id "A", label "Story Cut") with concept, hookLine, fullScript and a complete socialMediaKit for sharing the finished video.
 
@@ -133,7 +136,8 @@ Return STRICT JSON:
 {
   "auditSummary": "1-2 line summary of the story arc",
   "options": [{"id":"A","label":"Story Cut","concept":"...","whyItWorks":"...","hookLine":"...","fullScript":"full narrated script","qualityScore":8,"scenes":[...same scene shape...],"socialMediaKit":{...same kit shape...}}],
-  "sceneQueue": [{"sceneNumber":1,"durationSec":6,"visualType":"...","onScreenText":"...","voiceover":"...","visualPrompt":"...","status":"pending","assetUrl":""}]
+  "characters": [{"key":"...","name":"...","role":"MAIN|SUPPORTING","appearanceDesc":"..."}],
+  "sceneQueue": [{"sceneNumber":1,"durationSec":6,"visualType":"...","onScreenText":"...","voiceover":"...","visualPrompt":"...","motionPrompt":"...","characterKeys":["..."],"status":"pending","assetUrl":""}]
 }`;
 
 const TRANSLATOR_PROMPT = (bible, input) => `
@@ -287,12 +291,97 @@ const runSparkPipeline = async (project) => {
         ? criticJson.sceneQueue
         : (options[0]?.scenes || []).map(s => ({ ...s, status: 'pending', assetUrl: s.assetUrl || '' }));
 
+    // Phase 4.5 — cast extraction: top-level "characters" (story mode) or per-option (marketing).
+    const rawChars = Array.isArray(criticJson.characters) && criticJson.characters.length
+        ? criticJson.characters
+        : options.map(o => o.characters).find(a => Array.isArray(a) && a.length) || [];
+    const characters = normalizeCharacters(rawChars);
+    sceneQueue.forEach(s => { s.characterKeys = normalizeCharacterKeys(s.characterKeys, characters); });
+
     return {
         auditSummary: criticJson.auditSummary || writerJson.auditSummary || '',
         options,
         sceneQueue,
+        characters,
         providers: { writer: writerRes.provider, critic: criticProvider }
     };
 };
 
-module.exports = { runSparkPipeline, SNEVIO_CONTEXT, GUARDRAILS };
+// ---------- Phase 4.5 — cast helpers ----------
+
+const slugifyKey = (v, fallback) => {
+    const s = String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+    return s || fallback;
+};
+
+const normalizeCharacters = (arr) => {
+    const seen = new Set();
+    return (Array.isArray(arr) ? arr : []).slice(0, 8).map((c, i) => {
+        const key = slugifyKey(c?.key || c?.name, `char_${i + 1}`);
+        if (seen.has(key)) return null;
+        seen.add(key);
+        return {
+            key,
+            name: clip(c?.name || key, 120),
+            role: String(c?.role || '').toUpperCase() === 'MAIN' ? 'MAIN' : 'SUPPORTING',
+            appearanceDesc: clip(c?.appearanceDesc, 400),
+            faceMode: 'AUTO',
+            refImageUrl: ''
+        };
+    }).filter(Boolean);
+};
+
+const normalizeCharacterKeys = (keys, characters = []) => {
+    const valid = new Set((characters || []).map(c => c.key));
+    return (Array.isArray(keys) ? keys : [])
+        .map(k => slugifyKey(k, ''))
+        .filter(k => k && (!valid.size || valid.has(k)))
+        .slice(0, 4);
+};
+
+/**
+ * Phase 4.5 — auto-detect cast for an EXISTING project (older scripts / manual edits).
+ * 100% free: uses the existing Gemini/Groq chat failover. Returns
+ * { characters, sceneCharacterMap } where sceneCharacterMap[i] = [keys].
+ * Never touches refImageUrl — merging is the caller's job.
+ */
+const extractCastFromScenes = async (project, tier = 'ECO_FREE') => {
+    const bible = project.projectBible || {};
+    const scenes = (project.sceneQueue || []).map((s, i) => ({
+        n: i + 1,
+        text: `${s.onScreenText || ''} ${s.voiceover || ''}`.replace(/\s+/g, ' ').trim().slice(0, 300),
+        visual: String(s.visualPrompt || '').slice(0, 200)
+    })).filter(s => s.text || s.visual);
+    if (!scenes.length && !project.inputText) return { characters: [], sceneCharacterMap: [] };
+
+    const prompt = `You are a casting director for a short vertical video.
+Project context — audience: ${bible.targetAudience || ''}; language: ${bible.language || ''}; tone: ${bible.tone || ''}; style: ${bible.visualStyle || ''}.
+Story/script text: """${String(project.inputText || '').slice(0, 6000)}"""
+Approved script: """${String(project.options?.find(o => o.id === project.approvedOptionId)?.fullScript || project.auditSummary || '').slice(0, 4000)}"""
+Scenes (numbered):
+${scenes.map(s => `#${s.n}: ${s.text} | visual: ${s.visual}`).join('\n').slice(0, 8000)}
+
+TASK: Identify every DISTINCT human character who appears on screen across these scenes.
+Return STRICT JSON only:
+{
+  "characters": [{"key":"snake_case_id","name":"Display Name","role":"MAIN|SUPPORTING","appearanceDesc":"ONE concise visual anchor: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent everywhere"}],
+  "sceneCast": [{"sceneNumber":1,"characterKeys":["key1","key2"]}]
+}
+Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY scene (use [] for scenes with no people); characterKeys must match your characters keys.`;
+
+    const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE',
+        'You are a precise JSON-only casting assistant for video production. Respond with STRICT valid JSON only — no markdown, no commentary.',
+        prompt);
+    const data = parseJsonSafe(res.data);
+
+    const characters = normalizeCharacters(data.characters);
+    const byScene = {};
+    (Array.isArray(data.sceneCast) ? data.sceneCast : []).forEach(sc => {
+        const n = Number(sc?.sceneNumber);
+        if (n >= 1) byScene[n - 1] = normalizeCharacterKeys(sc.characterKeys, characters);
+    });
+    const sceneCharacterMap = (project.sceneQueue || []).map((_, i) => byScene[i] || []);
+    return { characters, sceneCharacterMap };
+};
+
+module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, SNEVIO_CONTEXT, GUARDRAILS };

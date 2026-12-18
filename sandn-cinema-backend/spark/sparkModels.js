@@ -15,7 +15,12 @@ const sparkSceneSchema = new mongoose.Schema({
     status: { type: String, enum: ['pending', 'processing', 'generating', 'done', 'ready', 'failed'], default: 'pending' },
     assetUrl: { type: String, default: '' },
     imageUrl: { type: String, default: '' },
-    videoClipUrl: { type: String, default: '' }, // optional real video clip (eco-friendly footage)
+    videoClipUrl: { type: String, default: '' }, // optional real video clip (eco-friendly footage or Fal.ai I2V)
+    videoProviderUsed: { type: String, default: '' }, // 'fal-wan-i2v' | 'fal-kling' | 'custom-clip' | ''
+    videoStatus: { type: String, enum: ['IDLE', 'GENERATING', 'READY', 'FAILED'], default: 'IDLE' },
+    videoErrorMessage: { type: String, default: '' },
+    motionPrompt: { type: String, default: '' }, // camera + subject action for image-to-video
+    characterKeys: { type: [String], default: [] }, // Phase 4.5 — cast members in this scene (ordered by prominence)
     audioUrl: { type: String, default: '' },
     errorMessage: { type: String, default: '' },
     providerUsed: { type: String, default: '' },
@@ -62,6 +67,21 @@ const sparkProjectSchema = new mongoose.Schema({
         visualStyle: { type: String, default: 'Luxury Black & Gold cinematic' },
         continuitySummary: { type: String, default: '' }
     },
+
+    // Phase 4 — Pro character consistency reference (Fal.ai Kontext)
+    characterRefUrl: { type: String, default: '' },
+    characterName: { type: String, default: '' },
+
+    // Phase 4.5 — Smart multi-character cast (auto-detected + manual face locks)
+    characters: [{
+        key: { type: String, default: '' },              // slug/id e.g. 'studio_owner', 'bride'
+        name: { type: String, default: '' },             // 'Studio Owner', 'Priya (Bride)'
+        role: { type: String, enum: ['MAIN', 'SUPPORTING'], default: 'SUPPORTING' },
+        appearanceDesc: { type: String, default: '' },   // concise visual anchor for prompt consistency
+        faceMode: { type: String, enum: ['AUTO', 'MANUAL'], default: 'AUTO' },
+        refImageUrl: { type: String, default: '' }       // permanent S3 URL when MANUAL
+    }],
+    castReviewed: { type: Boolean, default: false },    // true once user confirms cast before rendering
 
     // Raw user input (story text, translator target lang, etc.)
     inputText: { type: String, default: '' },

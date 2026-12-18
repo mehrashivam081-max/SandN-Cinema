@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import SparkVoicePicker from './SparkVoicePicker';
 import SparkBrandAssetsModal from './SparkBrandAssetsModal';
+import SparkCastPanel from './SparkCastPanel';
 import SparkExportPanel from './SparkExportPanel';
 import { sparkToast } from './SparkToast';
 
@@ -15,8 +16,10 @@ const CARD = '#121216';
 const BORDER = 'rgba(212,175,55,0.35)';
 const blankScene = (n) => ({
     sceneNumber: n, durationSec: 6, visualType: 'CINEMATIC_BROLL',
-    onScreenText: '', voiceover: '', visualPrompt: '', status: 'pending',
-    assetUrl: '', imageUrl: '', audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
+    onScreenText: '', voiceover: '', visualPrompt: '', motionPrompt: '', status: 'pending',
+    assetUrl: '', imageUrl: '', videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '',
+    characterKeys: [],
+    audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
 });
 
 const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChange }) => {
@@ -27,6 +30,10 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [clipIdx, setClipIdx] = useState(null);
     const [overwriteImages, setOverwriteImages] = useState(false);
     const [brandModal, setBrandModal] = useState(null);   // sceneIndex number | 'library' | null
+    const [castModal, setCastModal] = useState(false);    // pre-render cast review modal
+    const [lockPick, setLockPick] = useState(null);       // sceneIdx whose "lock face" picker is open
+    const [animSet, setAnimSet] = useState({});           // sceneIdx -> true while AI video generating
+    const [animateAllBusy, setAnimateAllBusy] = useState(false);
     const [errOpen, setErrOpen] = useState({});           // sceneIdx -> bool (Details ▾ toggle)
     const [editingIdx, setEditingIdx] = useState(null);
     const [draft, setDraft] = useState(null);
@@ -38,6 +45,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const timerRef = useRef(null);
     const busyCount = useRef(0);
     const scenes = project?.sceneQueue || [];
+    const isPro = project?.tier === 'PRO_PAID';
+    const castChars = Array.isArray(project?.characters) ? project.characters : [];
+    const charByKey = Object.fromEntries(castChars.map(c => [c.key, c]));
     if (!scenes.length) return null;
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
@@ -66,7 +76,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         } catch (e) { flash(e.response?.data?.message || 'Scene render failed', true); }
     });
 
-    const renderAll = () => withBusy('all', 'all', async () => {
+    const doRenderAll = () => withBusy('all', 'all', async () => {
         try {
             const res = await axios.post(`${sparkBase}/projects/${project._id}/render-all`, { ...voiceOpts, forceImages: overwriteImages }, { headers: auth() });
             flash(res.data.message || 'Render all finished');
@@ -74,6 +84,24 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             await onChanged?.();
         } catch (e) { flash(e.response?.data?.message || 'Render all failed', true); }
     });
+
+    // Phase 4.5 — pre-render cast check: first bulk render opens the cast review modal.
+    const renderAll = () => {
+        if (!project?.castReviewed) { setCastModal(true); return; }
+        doRenderAll();
+    };
+
+    // Lock this scene's generated face onto a cast member (Pro Kontext identity reuse).
+    const lockSceneFace = async (sceneIdx, charKey) => {
+        const scene = scenes[sceneIdx];
+        if (!scene?.imageUrl || !charKey) return;
+        setLockPick(null);
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/characters/${encodeURIComponent(charKey)}/upload-face`, { refImageUrl: scene.imageUrl }, { headers: auth() });
+            if (res.data.success) { sparkToast(`🔒 Scene ${sceneIdx + 1} face locked to cast`, 'success'); await onChanged?.(); }
+            else sparkToast(res.data.message || 'Face lock failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Face lock failed', 'error'); }
+    };
 
     // Voice-only re-render: fresh TTS, keeps existing image/clip untouched.
     const renderVoiceOnly = (idx) => withBusy(`vo-${idx}`, 'voice', async () => {
@@ -149,6 +177,64 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         if (await saveQueue(q)) { cancelEdit(); sparkToast('💾 Scene saved', 'success'); }
     };
 
+    // ---------- Phase 4: Fal.ai I2V animation ----------
+    const animateScene = async (idx) => {
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/animate`, {}, { headers: auth() });
+            if (res.data.success) {
+                sparkToast(`✨ Animating scene ${idx + 1}… (Pro credits)`, 'success');
+                setAnimSet(prev => ({ ...prev, [idx]: true }));
+            } else sparkToast(res.data.message || 'Animate failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Animate failed', 'error'); }
+    };
+
+    const animateAll = async () => {
+        try {
+            const res = await axios.post(`${sparkBase}/projects/${project._id}/animate-all`, {}, { headers: auth() });
+            if (res.data.success) {
+                sparkToast('✨ Animating all scenes — this can take several minutes', 'success');
+                setAnimateAllBusy(true);
+            } else sparkToast(res.data.message || 'Animate all failed', 'error');
+        } catch (e) { sparkToast(e.response?.data?.message || 'Animate all failed', 'error'); }
+    };
+
+    // Poll project while any animation is in flight; settle statuses as they land.
+    useEffect(() => {
+        if (!Object.keys(animSet).length && !animateAllBusy) return;
+        const t = setInterval(() => { onChanged?.(); }, 3500);
+        return () => clearInterval(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [animSet, animateAllBusy, project?._id]);
+
+    useEffect(() => {
+        const q = project?.sceneQueue || [];
+        setAnimSet(prev => {
+            const keys = Object.keys(prev);
+            if (!keys.length) return prev;
+            const next = { ...prev };
+            let changed = false;
+            keys.forEach(k => {
+                const s = q[Number(k)];
+                if (s && s.videoStatus && s.videoStatus !== 'GENERATING') {
+                    if (s.videoStatus === 'READY') sparkToast(`🎬 Scene ${Number(k) + 1} AI video ready!`, 'success');
+                    else if (s.videoStatus === 'FAILED') sparkToast(`Scene ${Number(k) + 1} animation failed — ${s.videoErrorMessage || 'see details'}`, 'error');
+                    delete next[k]; changed = true;
+                }
+            });
+            return changed ? next : prev;
+        });
+        if (animateAllBusy && !q.some(s => s.videoStatus === 'GENERATING')) {
+            setAnimateAllBusy(false);
+            sparkToast('🎬 Animate-all finished', 'success');
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [project]);
+
+    const revertToImage = async (i) => {
+        const q = scenes.map((s, idx) => idx === i ? { ...s, videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '' } : s);
+        if (await saveQueue(q)) sparkToast(`↩️ Scene ${i + 1} reverted to static image`, 'info');
+    };
+
     // ---------- storyboard preview player ----------
     const playableIdx = scenes.map((s, i) => (s.imageUrl || s.audioUrl) ? i : -1).filter(i => i >= 0);
     const previewScene = previewIdx !== null ? scenes[previewIdx] : null;
@@ -202,16 +288,22 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
 
     // Honest asset badge: READY / AUDIO ONLY / IMAGE ONLY / FAILED / PENDING
     const badgeFor = (s) => {
-        const hasImg = !!s.imageUrl, hasAud = !!s.audioUrl;
-        if (hasImg && hasAud) return { t: 'READY', c: '#7ee2a8' };
+        const hasVis = !!(s.imageUrl || s.videoClipUrl), hasAud = !!s.audioUrl;
+        if (hasVis && hasAud) return { t: 'READY', c: '#7ee2a8' };
         if (hasAud) return { t: 'AUDIO ONLY', c: '#f1c40f' };
-        if (hasImg) return { t: 'IMAGE ONLY', c: '#f1c40f' };
+        if (hasVis) return { t: 'IMAGE ONLY', c: '#f1c40f' };
         if (s.status === 'failed' || s.errorMessage) return { t: 'FAILED', c: '#ff6b6b' };
         return { t: 'PENDING', c: '#888' };
     };
     const errorSummary = (s) => {
-        if (!s.errorMessage) return '';
-        const missing = [!s.imageUrl && 'image', !s.audioUrl && 'audio'].filter(Boolean).join(' & ');
+        const msg = s.errorMessage || '';
+        const vidMsg = s.videoErrorMessage || '';
+        if (!msg && !vidMsg) return '';
+        // Honest empty-voiceover copy instead of generic "unavailable".
+        if (/audio:/i.test(msg) && !(s.voiceover || '').trim() && !(s.onScreenText || '').trim()) {
+            return 'Add voiceover text via ✏️ to generate audio';
+        }
+        const missing = [!s.imageUrl && !s.videoClipUrl && 'image', !s.audioUrl && 'audio'].filter(Boolean).join(' & ');
         return `${missing ? missing[0].toUpperCase() + missing.slice(1) : 'Asset'} unavailable — Re-render, pick Brand Asset, or Upload`;
     };
 
@@ -231,6 +323,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                     <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#bbb', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' }} title="Regenerate AI images for every scene (overwrites custom uploads too)">
                         <input type="checkbox" checked={overwriteImages} onChange={e => setOverwriteImages(e.target.checked)} /> Overwrite images
                     </label>
+                    {isPro && (
+                        <button onClick={animateAll} disabled={anyBusy || animateAllBusy} style={{ padding: '10px 14px', border: '1px solid rgba(212,175,55,0.5)', borderRadius: '10px', cursor: 'pointer', background: 'rgba(212,175,55,0.08)', color: GOLD, fontWeight: 'bold', fontSize: '12px', opacity: (anyBusy || animateAllBusy) ? 0.6 : 1 }} title="Animate every rendered scene into realistic AI video (uses Pro credits)">
+                            {animateAllBusy ? '⏳ Animating all…' : '✨ Animate All (Pro)'}
+                        </button>
+                    )}
                     <button onClick={renderAll} disabled={anyBusy} style={{ padding: '10px 16px', border: 'none', borderRadius: '10px', cursor: anyBusy ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '12px', opacity: anyBusy ? 0.6 : 1 }}>
                         {busy.all ? '⏳ Rendering all…' : '✨ Render All Scenes'}
                     </button>
@@ -238,6 +335,9 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             </div>
             <input ref={imageInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { uploadSceneImage(uploadIdx, e.target.files?.[0]); setUploadIdx(null); e.target.value = ''; }} />
             <input ref={clipInputRef} type="file" accept="video/*,.mp4,.mov,.webm,.m4v" style={{ display: 'none' }} onChange={e => { uploadSceneClip(clipIdx, e.target.files?.[0]); setClipIdx(null); e.target.value = ''; }} />
+            {/* ===== Phase 4.5: Cast & Character Faces ===== */}
+            <SparkCastPanel project={project} sparkBase={sparkBase} getToken={getToken} onChanged={onChanged} />
+
             <div style={{ marginTop: '12px', padding: '10px 12px', background: '#0B0B0E', border: `1px solid ${BORDER}`, borderRadius: '10px' }}>
                 <SparkVoicePicker value={voiceOpts} onChange={setVoiceOpts} sparkBase={sparkBase} getToken={getToken} compact />
                 <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
@@ -250,7 +350,29 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ color: GOLD, fontWeight: 'bold', fontSize: '12px' }}>#{s.sceneNumber || i + 1}</span>
                             <span style={{ fontSize: '10px', fontWeight: 'bold', color: badgeFor(s).c }}>{badgeFor(s).t}</span>
+                            {s.videoStatus === 'GENERATING' && (
+                                <span style={{ fontSize: '9px', fontWeight: 'bold', color: '#7ec8ff', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ display: 'inline-block', width: '6px', height: '6px', borderRadius: '50%', background: '#7ec8ff', animation: 'sparkPulse 1s infinite alternate' }} />AI VIDEO…
+                                </span>
+                            )}
+                            {s.videoStatus === 'FAILED' && <span style={{ fontSize: '9px', fontWeight: 'bold', color: '#ff9d9d' }}>AI VIDEO FAIL</span>}
                         </div>
+
+                        {/* Phase 4.5 — cast chips for this scene */}
+                        {(s.characterKeys || []).length > 0 && (
+                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                {s.characterKeys.map(k => {
+                                    const c = charByKey[k];
+                                    if (!c) return null;
+                                    const locked = c.faceMode === 'MANUAL' && c.refImageUrl;
+                                    return (
+                                        <span key={k} title={c.appearanceDesc || c.name} style={{ fontSize: '9px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '10px', background: locked ? 'rgba(126,226,168,0.12)' : 'rgba(255,255,255,0.06)', color: locked ? '#7ee2a8' : '#bbb', border: `1px solid ${locked ? 'rgba(126,226,168,0.35)' : 'rgba(255,255,255,0.12)'}` }}>
+                                            👤 {c.name || k}{locked ? ' 🔒' : ' 🎲'}
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                        )}
 
                         {editingIdx === i && draft ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -260,6 +382,23 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                 </div>
                                 <input value={draft.voiceover || ''} onChange={e => setDraft({ ...draft, voiceover: e.target.value })} style={inputStyle} placeholder="Voiceover" />
                                 <textarea value={draft.visualPrompt || ''} onChange={e => setDraft({ ...draft, visualPrompt: e.target.value })} style={{ ...inputStyle, minHeight: '56px', resize: 'vertical' }} placeholder="Visual prompt" />
+                                <input value={draft.motionPrompt || ''} onChange={e => setDraft({ ...draft, motionPrompt: e.target.value })} style={inputStyle} placeholder="Motion prompt (camera + action for AI video, 10-18 words)" />
+                                {castChars.length > 0 && (
+                                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                        <span style={{ fontSize: '9.5px', color: '#888' }}>Cast:</span>
+                                        {castChars.map(c => {
+                                            const on = (draft.characterKeys || []).includes(c.key);
+                                            return (
+                                                <button key={c.key} type="button" onClick={() => {
+                                                    const cur = draft.characterKeys || [];
+                                                    setDraft({ ...draft, characterKeys: on ? cur.filter(k => k !== c.key) : [...cur, c.key] });
+                                                }} style={{ ...miniBtn, padding: '2px 7px', fontSize: '9.5px', color: on ? GOLD : '#999', borderColor: on ? 'rgba(212,175,55,0.5)' : BORDER, background: on ? 'rgba(212,175,55,0.1)' : 'rgba(255,255,255,0.04)' }}>
+                                                    👤 {c.name || c.key}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                                 <div style={{ display: 'flex', gap: '6px' }}>
                                     <button onClick={saveEdit} style={{ ...miniBtn, color: '#7ee2a8', borderColor: 'rgba(126,226,168,0.4)', flex: 1 }}>💾 Save</button>
                                     <button onClick={cancelEdit} style={{ ...miniBtn, flex: 1 }}>Cancel</button>
@@ -267,20 +406,26 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                             </div>
                         ) : (
                             <>
-                                {s.imageUrl ? (
+                                {s.videoClipUrl ? (
+                                    <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto' }}>
+                                        <video controls muted loop playsInline src={s.videoClipUrl} style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: '8px', background: '#000', display: 'block' }} />
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                                            <span style={{ fontSize: '9px', fontWeight: 'bold', color: GOLD }}>{String(s.videoProviderUsed || '').startsWith('fal') ? '🎬 AI Video' : '🎬 Custom Clip'}</span>
+                                            <button onClick={() => revertToImage(i)} disabled={anyBusy} style={{ ...miniBtn, padding: '2px 7px', fontSize: '9.5px' }} title="Revert to static image">↩️ image</button>
+                                        </div>
+                                    </div>
+                                ) : s.imageUrl ? (
                                     <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto' }}>
                                         <a href={s.imageUrl} target="_blank" rel="noreferrer" style={{ display: 'block' }}>
                                             <img src={s.imageUrl} alt={`scene ${i + 1}`} style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: '8px', background: '#111', display: 'block' }} />
                                         </a>
                                     </div>
-                                ) : s.videoClipUrl ? (
-                                    <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', color: GOLD, fontSize: '11px', fontWeight: 'bold', border: `1px solid ${BORDER}` }}>🎬 Video Clip</div>
                                 ) : (
                                     <div style={{ width: '100%', maxWidth: '230px', margin: '0 auto', aspectRatio: '9/16', borderRadius: '8px', background: '#15151a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666', fontSize: '11px' }}>No visual yet</div>
                                 )}
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {s.audioUrl && <audio controls src={s.audioUrl} style={{ width: '100%', height: '32px' }} />}
-                                {s.errorMessage && (
+                                {(s.errorMessage || s.videoErrorMessage) && (
                                     <div>
                                         <div style={{ color: '#ffb4b4', fontSize: '10px', lineHeight: 1.4 }}>{errorSummary(s)}</div>
                                         <button onClick={() => setErrOpen(prev => ({ ...prev, [i]: !prev[i] }))} style={{ ...miniBtn, marginTop: '4px', padding: '2px 8px', fontSize: '10px' }}>
@@ -288,7 +433,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                         </button>
                                         {errOpen[i] && (
                                             <div style={{ marginTop: '4px', maxHeight: '90px', overflowY: 'auto', background: '#0B0B0E', border: '1px solid rgba(255,107,107,0.25)', borderRadius: '6px', padding: '6px 8px', color: '#ff9d9d', fontSize: '9.5px', lineHeight: 1.5, wordBreak: 'break-word' }}>
-                                                {s.errorMessage}
+                                                {[s.errorMessage, s.videoErrorMessage && `AI video: ${s.videoErrorMessage}`].filter(Boolean).join('\n')}
                                             </div>
                                         )}
                                     </div>
@@ -311,9 +456,32 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                     <button onClick={() => renderVoiceOnly(i)} disabled={!!busy[`vo-${i}`] || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Re-render voiceover only — keeps current image/clip">
                                         {busy[`vo-${i}`] === 'voice' ? '⏳' : '🔊'}
                                     </button>
+                                    <button onClick={() => animateScene(i)} disabled={!isPro || !s.imageUrl || !!animSet[i] || s.videoStatus === 'GENERATING' || !!busy.all} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: (!isPro || !s.imageUrl || !!animSet[i] || s.videoStatus === 'GENERATING') ? 'not-allowed' : 'pointer', background: 'rgba(212,175,55,0.1)', color: GOLD, fontSize: '11px', fontWeight: 'bold', opacity: (!isPro || !s.imageUrl) ? 0.45 : 1 }} title={!isPro ? 'Realistic AI Video requires Paid (Pro) mode' : !s.imageUrl ? 'Render a keyframe image first' : 'Animate this scene into realistic AI video (Pro credits)'}>
+                                        {animSet[i] || s.videoStatus === 'GENERATING' ? '⏳' : '✨'}
+                                    </button>
+                                    {s.imageUrl && castChars.length > 0 && (
+                                        <button onClick={() => setLockPick(lockPick === i ? null : i)} disabled={anyBusy} style={{ padding: '8px 10px', border: 'none', borderRadius: '8px', cursor: 'pointer', background: lockPick === i ? 'rgba(126,226,168,0.15)' : 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', fontWeight: 'bold' }} title="Lock this scene's face to a cast member (uses it as their reference for other scenes)">
+                                            🔒
+                                        </button>
+                                    )}
                                     {s.imageUrl && <a href={s.imageUrl} download={`spark-scene-${i + 1}.png`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>⬇️</a>}
                                     {s.audioUrl && <a href={s.audioUrl} download={`spark-voiceover-${i + 1}.mp3`} style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.06)', color: '#ccc', fontSize: '11px', textDecoration: 'none' }}>🔊</a>}
                                 </div>
+
+                                {/* Phase 4.5 — "use this AI face as character ref" picker */}
+                                {lockPick === i && castChars.length > 0 && (
+                                    <div style={{ background: '#0B0B0E', border: `1px solid rgba(126,226,168,0.35)`, borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                        <div style={{ fontSize: '10px', color: '#7ee2a8', fontWeight: 'bold' }}>🔒 Lock this face to:</div>
+                                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                            {castChars.map(c => (
+                                                <button key={c.key} onClick={() => lockSceneFace(i, c.key)} style={{ ...miniBtn, padding: '3px 8px', fontSize: '10px', color: c.faceMode === 'MANUAL' ? '#f1c40f' : GOLD }}>
+                                                    👤 {c.name || c.key}{c.faceMode === 'MANUAL' ? ' (replace)' : ''}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div style={{ fontSize: '9px', color: '#888' }}>Pro mode will reuse this exact face via Fal Kontext in scenes tagged with this character.</div>
+                                    </div>
+                                )}
 
                                 <div style={{ display: 'flex', gap: '4px', borderTop: `1px solid rgba(255,255,255,0.06)`, paddingTop: '6px' }}>
                                     <button onClick={() => moveScene(i, -1)} disabled={i === 0 || anyBusy} style={{ ...miniBtn, flex: 1 }} title="Move up">↑</button>
@@ -362,6 +530,28 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             <div style={{ marginTop: '16px' }}>
                 <SparkExportPanel project={project} sparkBase={sparkBase} getToken={getToken} disabled={anyBusy} onChanged={onChanged} isTranslator={false} />
             </div>
+
+            {/* ===== Phase 4.5: Pre-Render Cast Review modal ===== */}
+            {castModal && (
+                <div onClick={() => setCastModal(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
+                    <div onClick={e => e.stopPropagation()} style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: '16px', padding: '18px', width: 'min(760px, 95vw)', maxHeight: '88vh', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <div>
+                                <h3 style={{ color: GOLD, margin: 0, fontSize: '15px' }}>🎭 Review Cast Before Rendering</h3>
+                                <p style={{ color: '#888', fontSize: '11px', margin: '3px 0 0' }}>Confirm characters & faces — Pro locks exact identities, Eco uses look descriptions. Rendering starts after you confirm.</p>
+                            </div>
+                            <button onClick={() => setCastModal(false)} style={miniBtn}>✕ Close</button>
+                        </div>
+                        <SparkCastPanel
+                            project={project}
+                            sparkBase={sparkBase}
+                            getToken={getToken}
+                            onChanged={onChanged}
+                            onConfirmCast={async () => { setCastModal(false); doRenderAll(); }}
+                        />
+                    </div>
+                </div>
+            )}
 
             {/* ===== Brand Asset Library modal ===== */}
             {brandModal !== null && (

@@ -58,8 +58,9 @@ const SparkAdvancedView = ({ project, busy, onSaveBible, onApprove, onStatus, sp
         if (queueLocked) return;
         await persistQueue([...queue, {
             sceneNumber: queue.length + 1, durationSec: 6, visualType: 'CINEMATIC_BROLL',
-            onScreenText: '', voiceover: '', visualPrompt: '', status: 'pending',
-            assetUrl: '', imageUrl: '', audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
+            onScreenText: '', voiceover: '', visualPrompt: '', motionPrompt: '', status: 'pending',
+            assetUrl: '', imageUrl: '', videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '',
+            audioUrl: '', errorMessage: '', providerUsed: '', voice: '', rate: 0, pitch: 0
         }]);
     };
 

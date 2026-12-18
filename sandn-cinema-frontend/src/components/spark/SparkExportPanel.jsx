@@ -31,8 +31,11 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
 
     const auth = () => ({ Authorization: `Bearer ${getToken()}` });
     const scenes = project?.sceneQueue || [];
-    const renderable = scenes.filter(s => s.imageUrl).length;
-    const missingImages = scenes.filter(s => !s.imageUrl && (s.audioUrl || s.voiceover || s.onScreenText));
+    const hasVisual = (s) => !!(s.imageUrl || s.videoClipUrl);
+    const renderable = scenes.filter(hasVisual).length;
+    const aiClips = scenes.filter(s => s.videoClipUrl).length;
+    const kenBurnsScenes = scenes.filter(s => s.imageUrl && !s.videoClipUrl).length;
+    const missingImages = scenes.filter(s => !hasVisual(s) && (s.audioUrl || s.voiceover || s.onScreenText));
     const canExport = isTranslator
         ? !!(project?.translation?.dubbedAudioUrl && (project?.inputMeta?.sourceVideoUrl || project?.inputMeta?.videoUrl))
         : renderable > 0 && missingImages.length === 0;
@@ -114,7 +117,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                     <p style={{ color: '#888', fontSize: '11px', margin: '4px 0 0' }}>
                         {isTranslator
                             ? 'Mux original video + translated neural dub → permanent MP4 + SRT.'
-                            : `FFmpeg stitch • Ken Burns • captions • BGM • ${renderable}/${scenes.length} scenes ready`}
+                            : `FFmpeg stitch • Ken Burns • captions • BGM • ${renderable}/${scenes.length} scenes ready${aiClips ? ` • ${aiClips} AI/Video clip${aiClips > 1 ? 's' : ''} · ${kenBurnsScenes} Ken Burns` : ''}`}
                     </p>
                 </div>
                 <button onClick={startExport} disabled={!canExport || disabled || isRendering || starting} style={{ padding: '11px 20px', border: 'none', borderRadius: '10px', cursor: (!canExport || disabled || isRendering || starting) ? 'not-allowed' : 'pointer', background: 'linear-gradient(135deg,#D4AF37,#b8912f)', color: '#0B0B0E', fontWeight: 'bold', fontSize: '13px', opacity: (!canExport || disabled || isRendering || starting) ? 0.55 : 1 }} title={!canExport ? (isTranslator ? 'Needs source video + dubbed audio' : `${missingImages.length} scene(s) missing images`) : ''}>
@@ -127,7 +130,7 @@ const SparkExportPanel = ({ project, sparkBase, getToken, disabled, onChanged, i
                     {isTranslator
                         ? 'Run the translation pipeline first — you need the source video and a generated dubbed audio track.'
                         : missingImages.length
-                            ? `${missingImages.map(s => `Scene ${s.sceneNumber || '?'}`).join(', ')} missing a keyframe — render it, pick a Brand Asset (🗂️), or Upload (🖼️) first.`
+                            ? `${missingImages.map(s => `Scene ${s.sceneNumber || '?'}`).join(', ')} missing a visual — render it, pick a Brand Asset (🗂️), upload a keyframe/clip, or Animate AI first.`
                             : 'Render at least one scene before exporting.'}
                 </div>
             )}

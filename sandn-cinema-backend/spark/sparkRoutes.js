@@ -4,12 +4,14 @@ const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const SparkProject = require('./sparkModels');
 const SparkBrandAsset = SparkProject.SparkBrandAsset;
-const { runSparkPipeline } = require('./sparkAiRouter');
+const { runSparkPipeline, extractCastFromScenes, normalizeCharacters } = require('./sparkAiRouter');
 const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES } = require('./sparkMedia');
 const { renderSceneAssets } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
 const { renderReelExport, exportDubbedMp4 } = require('./sparkVideoEngine');
+const { animateScene, animateAllScenes } = require('./sparkVideoAI');
+const { falKeys } = require('./sparkFal');
 
 // ==========================================
 // ✨ SNEVIO SPARK — Protected Admin Routes (/api/spark)
@@ -49,7 +51,9 @@ const imageExt = (mime = '') => (mime.includes('png') ? 'png' : mime.includes('w
 
 // GET /api/spark/providers/status — which AI keys are live (never exposes values)
 router.get('/providers/status', (req, res) => {
-    res.json({ success: true, data: getProviderStatus() });
+    const data = getProviderStatus();
+    data.fal = { name: 'Fal.ai Video (Pro)', tier: 'PRO_PAID', configured: falKeys().length > 0 };
+    res.json({ success: true, data });
 });
 
 // GET /api/spark/voices — neural voice catalog + defaults for the voice pickers
@@ -125,6 +129,15 @@ router.post('/projects/:id/generate', async (req, res) => {
         project.auditSummary = result.auditSummary;
         project.options = result.options;
         project.sceneQueue = result.sceneQueue;
+        if (Array.isArray(result.characters) && result.characters.length) {
+            // Preserve any manually uploaded faces on matching character keys.
+            const prevByKey = new Map((project.characters || []).map(c => [c.key, c]));
+            project.characters = result.characters.map(c => {
+                const prev = prevByKey.get(c.key);
+                return prev?.refImageUrl ? { ...c, faceMode: 'MANUAL', refImageUrl: prev.refImageUrl } : c;
+            });
+            project.castReviewed = false; // new script -> cast must be re-confirmed
+        }
         project.approvedOptionId = '';
         project.lastProviders = result.providers;
         await project.save();
@@ -150,6 +163,11 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     assetUrl: cleanStr(s.assetUrl, 1000),
     imageUrl: cleanStr(s.imageUrl, 1000),
     videoClipUrl: cleanStr(s.videoClipUrl, 1000),
+    videoProviderUsed: cleanStr(s.videoProviderUsed, 120),
+    videoStatus: ['IDLE', 'GENERATING', 'READY', 'FAILED'].includes(s.videoStatus) ? s.videoStatus : 'IDLE',
+    videoErrorMessage: cleanStr(s.videoErrorMessage, 800),
+    motionPrompt: cleanStr(s.motionPrompt, 500),
+    characterKeys: (Array.isArray(s.characterKeys) ? s.characterKeys : []).map(k => cleanStr(k, 60)).filter(Boolean).slice(0, 6),
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -229,7 +247,7 @@ router.post('/projects/:id/duplicate', async (req, res) => {
         clone.lastProviders = {};
         clone.translation = {};
         clone.sceneQueue = sanitizeSceneQueue((src.sceneQueue || []).map(s => ({
-            ...s, status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '', audioUrl: '', errorMessage: '', providerUsed: ''
+            ...s, status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '', motionPrompt: '', audioUrl: '', errorMessage: '', providerUsed: ''
         })));
 
         const created = await SparkProject.create(clone);
@@ -278,6 +296,11 @@ router.put('/projects/:id/approve', async (req, res) => {
                 assetUrl: cleanStr(s.assetUrl, 1000),
                 imageUrl: cleanStr(s.imageUrl, 1000),
                 videoClipUrl: cleanStr(s.videoClipUrl, 1000),
+                videoProviderUsed: cleanStr(s.videoProviderUsed, 120),
+                videoStatus: ['IDLE', 'GENERATING', 'READY', 'FAILED'].includes(s.videoStatus) ? s.videoStatus : 'IDLE',
+                videoErrorMessage: cleanStr(s.videoErrorMessage, 800),
+                motionPrompt: cleanStr(s.motionPrompt, 500),
+                characterKeys: (Array.isArray(s.characterKeys) ? s.characterKeys : []).map(k => cleanStr(k, 60)).filter(Boolean).slice(0, 6),
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -297,6 +320,11 @@ router.put('/projects/:id/approve', async (req, res) => {
                 assetUrl: '',
                 imageUrl: '',
                 videoClipUrl: '',
+                videoProviderUsed: '',
+                videoStatus: 'IDLE',
+                videoErrorMessage: '',
+                motionPrompt: '',
+                characterKeys: Array.isArray(s.characterKeys) ? s.characterKeys.slice(0, 6) : [],
                 audioUrl: '',
                 errorMessage: '',
                 providerUsed: ''
@@ -609,6 +637,228 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-clip', sparkUpload.any(), a
     } catch (e) {
         console.error('Spark scene clip upload error:', e.message);
         res.status(500).json({ success: false, message: `Clip upload failed: ${e.message}` });
+    }
+});
+
+// ---------- Phase 4: Pro character consistency + AI video ----------
+
+// POST /api/spark/projects/:id/character-ref — upload face reference -> S3 spark/characters/
+router.post('/projects/:id/character-ref', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const file = firstFile(req);
+        if (!file?.buffer) return res.json({ success: false, message: 'Image file is required (field: file).' });
+        if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed.' });
+        const saved = await saveBuffer(file.buffer, { folder: 'spark/characters', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+        const characterName = cleanStr(req.body?.characterName, 120);
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, {
+            $set: {
+                characterRefUrl: saved.url,
+                ...(characterName ? { characterName } : {})
+            }
+        }, { new: true });
+        res.json({ success: true, message: 'Character reference saved.', data: updated });
+    } catch (e) {
+        console.error('Spark character-ref upload error:', e.message);
+        res.status(500).json({ success: false, message: `Character upload failed: ${e.message}` });
+    }
+});
+
+// DELETE /api/spark/projects/:id/character-ref — clear reference atomically
+router.delete('/projects/:id/character-ref', async (req, res) => {
+    try {
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set: { characterRefUrl: '', characterName: '' } }, { new: true });
+        if (!updated) return res.json({ success: false, message: 'Project not found.' });
+        res.json({ success: true, message: 'Character reference removed.', data: updated });
+    } catch (e) {
+        console.error('Spark character-ref delete error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to remove character reference.' });
+    }
+});
+
+// ---------- Phase 4.5: Smart multi-character casting ----------
+
+const sanitizeCharacters = (arr) => normalizeCharacters(arr).map((c, i) => ({
+    ...c,
+    role: c.role === 'MAIN' ? 'MAIN' : 'SUPPORTING'
+}));
+
+// POST /api/spark/projects/:id/extract-cast — AI-detect cast from script/scenes (free chat models)
+router.post('/projects/:id/extract-cast', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+        const { characters, sceneCharacterMap } = await extractCastFromScenes(project, tier);
+        if (!characters.length) return res.json({ success: false, message: 'No characters detected in this script.' });
+
+        // Merge: keep existing manual faces/appearanceDesc when keys match.
+        const prevByKey = new Map((project.characters || []).map(c => [c.key, c]));
+        const merged = characters.map(c => {
+            const prev = prevByKey.get(c.key);
+            return prev ? { ...c, appearanceDesc: c.appearanceDesc || prev.appearanceDesc, faceMode: prev.faceMode || 'AUTO', refImageUrl: prev.refImageUrl || '' } : c;
+        });
+        // Preserve manual characters the AI didn't re-detect.
+        (project.characters || []).forEach(prev => {
+            if (prev.faceMode === 'MANUAL' && prev.refImageUrl && !merged.some(c => c.key === prev.key)) merged.push(prev);
+        });
+
+        const sceneQueue = (project.sceneQueue || []).map((s, i) => ({
+            ...s.toObject ? s.toObject() : s,
+            characterKeys: sceneCharacterMap[i] && sceneCharacterMap[i].length ? sceneCharacterMap[i] : (s.characterKeys || [])
+        }));
+
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, {
+            $set: { characters: merged, sceneQueue, castReviewed: false }
+        }, { new: true });
+        res.json({ success: true, message: `Detected ${merged.length} character(s).`, data: updated });
+    } catch (e) {
+        console.error('Spark extract-cast error:', e.message);
+        res.status(500).json({ success: false, message: `Cast detection failed: ${e.message}` });
+    }
+});
+
+// PUT /api/spark/projects/:id/characters — update cast + castReviewed + per-scene tags
+router.put('/projects/:id/characters', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const { characters, castReviewed, sceneCharacterKeys } = req.body || {};
+        const $set = {};
+
+        if (Array.isArray(characters)) {
+            // Preserve existing faceMode/refImageUrl per key unless explicitly overridden in payload.
+            const prevByKey = new Map((project.characters || []).map(c => [c.key, c]));
+            $set.characters = sanitizeCharacters(characters).map(c => {
+                const prev = prevByKey.get(c.key);
+                const incoming = characters.find(x => slugKey(x?.key || x?.name) === c.key);
+                const keepFace = incoming && incoming.faceMode !== undefined ? incoming.faceMode === 'MANUAL' : (prev?.faceMode === 'MANUAL');
+                return {
+                    ...c,
+                    faceMode: keepFace ? 'MANUAL' : 'AUTO',
+                    refImageUrl: keepFace ? (incoming?.refImageUrl || prev?.refImageUrl || '') : ''
+                };
+            });
+        }
+        if (castReviewed !== undefined) $set.castReviewed = !!castReviewed;
+        if (Array.isArray(sceneCharacterKeys)) {
+            const queue = (project.sceneQueue || []).map((s, i) => ({
+                ...(s.toObject ? s.toObject() : s),
+                characterKeys: (Array.isArray(sceneCharacterKeys[i]) ? sceneCharacterKeys[i] : []).map(k => cleanStr(k, 60)).filter(Boolean).slice(0, 6)
+            }));
+            $set.sceneQueue = queue;
+        }
+        if (!Object.keys($set).length) return res.json({ success: false, message: 'Nothing to update.' });
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
+        res.json({ success: true, message: 'Cast updated.', data: updated });
+    } catch (e) {
+        console.error('Spark characters update error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to update cast.' });
+    }
+});
+
+const slugKey = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+
+// POST /api/spark/projects/:id/characters/:charKey/upload-face — file OR { refImageUrl }
+router.post('/projects/:id/characters/:charKey/upload-face', sparkUpload.any(), async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const charKey = slugKey(req.params.charKey);
+        const chars = (project.characters || []).map(c => (c.toObject ? c.toObject() : { ...c }));
+        const idx = chars.findIndex(c => c.key === charKey || slugKey(c.name) === charKey);
+        if (idx === -1) return res.json({ success: false, message: 'Character not found.' });
+
+        let refUrl = cleanStr(req.body?.refImageUrl, 1000);
+        const file = firstFile(req);
+        if (file?.buffer) {
+            if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed.' });
+            const saved = await saveBuffer(file.buffer, { folder: 'spark/characters', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+            refUrl = saved.url;
+        }
+        if (!refUrl) return res.json({ success: false, message: 'Upload an image file or provide refImageUrl.' });
+
+        chars[idx].faceMode = 'MANUAL';
+        chars[idx].refImageUrl = refUrl;
+        const $set = { characters: chars };
+        // Sync legacy single-character fields when this is the first MAIN character.
+        const isPrimary = chars[idx].role === 'MAIN' || !chars.some((c, i) => i !== idx && c.role === 'MAIN');
+        if (isPrimary) {
+            $set.characterRefUrl = refUrl;
+            $set.characterName = chars[idx].name || '';
+        }
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
+        res.json({ success: true, message: `Face locked for ${chars[idx].name || charKey}.`, data: updated });
+    } catch (e) {
+        console.error('Spark char face upload error:', e.message);
+        res.status(500).json({ success: false, message: `Face upload failed: ${e.message}` });
+    }
+});
+
+// DELETE /api/spark/projects/:id/characters/:charKey/face — back to AI Auto
+router.delete('/projects/:id/characters/:charKey/face', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const charKey = slugKey(req.params.charKey);
+        const chars = (project.characters || []).map(c => (c.toObject ? c.toObject() : { ...c }));
+        const idx = chars.findIndex(c => c.key === charKey || slugKey(c.name) === charKey);
+        if (idx === -1) return res.json({ success: false, message: 'Character not found.' });
+        const wasLegacyRef = project.characterRefUrl && project.characterRefUrl === chars[idx].refImageUrl;
+        const wasMain = chars[idx].role === 'MAIN';
+        chars[idx].faceMode = 'AUTO';
+        chars[idx].refImageUrl = '';
+        const $set = { characters: chars };
+        const anyManualLeft = chars.some(c => c.faceMode === 'MANUAL' && c.refImageUrl);
+        if ((wasLegacyRef || wasMain) && !anyManualLeft) {
+            $set.characterRefUrl = '';
+            $set.characterName = '';
+        }
+        const updated = await SparkProject.findByIdAndUpdate(req.params.id, { $set }, { new: true });
+        res.json({ success: true, message: 'Face reset to AI Auto.', data: updated });
+    } catch (e) {
+        console.error('Spark char face delete error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to reset face.' });
+    }
+});
+
+// POST /api/spark/projects/:id/scenes/:sceneIndex/animate — Fal.ai I2V for ONE scene (PRO only)
+router.post('/projects/:id/scenes/:sceneIndex/animate', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        if (project.tier !== 'PRO_PAID') {
+            return res.status(403).json({ success: false, message: 'Realistic AI Video & Character Consistency require Paid (Pro) mode.' });
+        }
+        if (!falKeys().length) {
+            return res.status(403).json({ success: false, message: 'Fal.ai video is not configured on the server (FAL_KEY missing).' });
+        }
+        const idx = Number(req.params.sceneIndex);
+        const scene = project.sceneQueue?.[idx];
+        if (!scene) return res.json({ success: false, message: 'Scene not found.' });
+        if (!scene.imageUrl) return res.json({ success: false, message: 'Render a keyframe image for this scene before animating.' });
+        if (scene.videoStatus === 'GENERATING') return res.json({ success: false, message: 'This scene is already animating.' });
+
+        await SparkProject.findByIdAndUpdate(project._id, { $set: { [`sceneQueue.${idx}.videoStatus`]: 'GENERATING', [`sceneQueue.${idx}.videoErrorMessage`]: '' } });
+        setImmediate(() => animateScene(project._id, idx, req).catch(e => console.error('Spark animate error:', e.message)));
+        res.status(202).json({ success: true, message: 'Animation started — polling scene status.', data: project });
+    } catch (e) {
+        console.error('Spark animate start error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to start animation: ${e.message}` });
+    }
+});
+
+// POST /api/spark/projects/:id/animate-all — sequential I2V across all image scenes (PRO only)
+router.post('/projects/:id/animate-all', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        if (project.tier !== 'PRO_PAID') {
+            return res.status(403).json({ success: false, message: 'Realistic AI Video & Character Consistency require Paid (Pro) mode.' });
+        }
+        if (!falKeys().length) {
+            return res.status(403).json({ success: false, message: 'Fal.ai video is not configured on the server (FAL_KEY missing).' });
+        }
+        const force = req.body?.force === true;
+        setImmediate(() => animateAllScenes(project._id, { force }, req).catch(e => console.error('Spark animate-all error:', e.message)));
+        res.status(202).json({ success: true, message: 'Animating all scenes in background — this can take several minutes.', data: project });
+    } catch (e) {
+        console.error('Spark animate-all start error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to start animate-all: ${e.message}` });
     }
 });
 
