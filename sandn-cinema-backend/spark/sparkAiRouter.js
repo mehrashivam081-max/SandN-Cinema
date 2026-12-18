@@ -124,7 +124,7 @@ ${bible.continuitySummary ? `- Continuity: ${bible.continuitySummary}` : ''}
 
 TASK: Turn this long story into a cinematic short-video scene queue.
 - Auto-split into 5–8 second scenes (aim 6-12 scenes)
-- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style — NEVER describe readable text, app screens, QR codes, dashboards or split-panel collages; if a phone appears use soft blurred background/bokeh with over-the-shoulder natural reaction framing), motionPrompt (10–18 words: realistic subject movement + subtle camera motion for image-to-video), characterKeys (array of character keys appearing in that scene, ordered by prominence)
+- Each scene gets: sceneNumber, durationSec, visualType, onScreenText, voiceover (in bible language), visualPrompt (image-gen ready, consistent character/style — NEVER describe readable text, app screens, QR codes, dashboards or split-panel collages; if a phone appears use soft blurred background/bokeh with over-the-shoulder natural reaction framing), motionPrompt (rich 5-second timecoded beats for image-to-video: "[0–2.5s] opening action + micro-expression + eye direction; [2.5–5s] reaction beat + subtle camera move; Sound: <foley/ambient cue>" — concise, cinematic, no readable text), characterKeys (array of character keys appearing in that scene, ordered by prominence)
 - ALSO auto-detect the CAST: return a top-level "characters" array — one entry per DISTINCT human character in the story: {key (short snake_case id like 'bride','father'), name, role ('MAIN' for protagonist(s), 'SUPPORTING' for others), appearanceDesc (ONE concise visual anchor line: approx age, hair, beard/makeup, signature outfit — 15-25 words, consistent across every scene they appear in)}.
 - Every scene's characterKeys MUST reference keys from your characters array. Scenes with no people get [].
 - If story has non-family-friendly romantic content, transform it into tasteful cinematic family-safe emotion per guardrails.
@@ -392,4 +392,54 @@ Rules: max 6 characters; role MAIN = protagonist(s) only; sceneCast covers EVERY
     return { characters, sceneCharacterMap };
 };
 
-module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, SNEVIO_CONTEXT, GUARDRAILS };
+const DIRECTOR_SYSTEM = 'You are a world-class commercial director crafting a single continuous cinema-grade video prompt for a vertical short. Respond with STRICT valid text only — output the final prompt paragraph itself, no JSON, no markdown, no commentary.';
+
+/**
+ * Phase 5B — craft/refresh the 15-second Master Director Prompt.
+ * 100% FREE on Eco: uses the existing Gemini/Groq chatJSON failover.
+ * Reads live characters + sceneQueue so the prompt stays in sync with the cast.
+ */
+const craftMasterDirectorPrompt = async (project, config = {}, tier = 'ECO_FREE') => {
+    const cfg = {
+        durationSec: Number(config.durationSec) || project.cinemaConfig?.durationSec || 15,
+        filmLook: String(config.filmLook || project.cinemaConfig?.filmLook || '35mm Film'),
+        languageAccent: String(config.languageAccent || project.cinemaConfig?.languageAccent || 'Hinglish (Indian)')
+    };
+    const bible = project.projectBible || {};
+    const approved = (project.options || []).find(o => o.id === project.approvedOptionId);
+    const script = String(approved?.fullScript || approved?.script || project.auditSummary || project.inputText || '').slice(0, 5000);
+    const chars = (project.characters || []).map(c =>
+        `${c.name}${c.role === 'MAIN' ? ' (lead)' : ''}: ${String(c.appearanceDesc || 'consistent look').slice(0, 160)}`).join('\n') || 'No locked cast — keep subjects generic and consistent.';
+    const scenes = (project.sceneQueue || []).map((s, i) => {
+        const cast = (s.characterKeys || []).map(k => (project.characters || []).find(c => c.key === k)?.name).filter(Boolean).join(', ');
+        return `#${i + 1} (${s.durationSec || 5}s) ${s.visualType || ''}${cast ? ` [cast: ${cast}]` : ''} — visual: ${String(s.visualPrompt || '').slice(0, 220)} | dialogue: "${String(s.voiceover || '').slice(0, 160)}"`;
+    }).join('\n').slice(0, 6000);
+
+    // Even timestamp split across the duration (4 beats).
+    const beats = [0, 1, 2, 3].map(i => {
+        const a = Math.round((cfg.durationSec / 4) * i);
+        const b = Math.round((cfg.durationSec / 4) * (i + 1));
+        return `[${a}–${b}s]`;
+    });
+
+    const prompt = `Approved script/brief:
+"""${script}"""
+
+Cast (use EXACT names + appearance anchors):
+${chars}
+
+Scene breakdown:
+${scenes || 'No scenes yet — infer a coherent sequence from the script.'}
+
+Craft ONE cinema-grade ${cfg.durationSec}-second 9:16 continuous-shot video prompt.
+Structure it EXACTLY like this (timestamps must be contiguous and sum to ${cfg.durationSec}s):
+A ${cfg.durationSec}-second 9:16 scene on ${cfg.filmLook} in <exact setting & time of day>, ${cfg.languageAccent}. 1. ${beats[0]} <framing> on <character + age/look + physical micro-action + eye direction + vocal delivery tone>: "<short crisp dialogue>" 2. ${beats[1]} <framing + reaction beat + micro-action>: "<dialogue>" 3. ${beats[2]} ... 4. ${beats[3]} ... Sound: <voice texture>, <specific foley>, <subtle ambient background>.
+
+Rules: dialogue in ${cfg.languageAccent}; concise natural lines; describe micro-actions (eye line, breath, hands, fabric movement); NO readable text/screens/UI; single continuous cinematic language matching ${cfg.filmLook}. Output the prompt text only.`;
+
+    const res = await chatJSON(tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE', DIRECTOR_SYSTEM, prompt);
+    const text = String(res.data || '').replace(/```[a-z]*|```/gi, '').trim();
+    return { prompt: text.slice(0, 6000), provider: res.provider };
+};
+
+module.exports = { runSparkPipeline, extractCastFromScenes, normalizeCharacters, craftMasterDirectorPrompt, SNEVIO_CONTEXT, GUARDRAILS };

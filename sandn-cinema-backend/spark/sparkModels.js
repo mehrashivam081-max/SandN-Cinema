@@ -30,6 +30,7 @@ const sparkSceneSchema = new mongoose.Schema({
     errorMessage: { type: String, default: '' },
     providerUsed: { type: String, default: '' },
     syncedCastVersion: { type: Number, default: 0 }, // Phase 5A — cast version this scene's visual was rendered against
+    externalAssetSource: { type: Boolean, default: false }, // Phase 5B — asset brought back from a 3rd-party AI tool
     // Phase 2.5 — neural voice settings for the voiceover
     voice: { type: String, default: '' },   // e.g. hi-IN-MadhurNeural
     rate: { type: Number, default: 0 },     // speech rate % (-50..+50), 0 = default
@@ -90,6 +91,22 @@ const sparkProjectSchema = new mongoose.Schema({
     }],
     castReviewed: { type: Boolean, default: false },    // true once user confirms cast before rendering
     castVersion: { type: Number, default: 1 },          // Phase 5A — bumps on every cast mutation; scenes track syncedCastVersion
+
+    // Phase 5B — 15s Cinema Master Director prompt + optional Pro cinema render
+    masterDirectorPrompt: { type: String, default: '' },
+    directorPromptCastVersion: { type: Number, default: 0 }, // castVersion the director prompt was crafted against
+    cinemaConfig: {
+        durationSec: { type: Number, default: 15 },
+        filmLook: { type: String, default: '35mm Film' },
+        languageAccent: { type: String, default: 'Hinglish (Indian)' }
+    },
+    cinemaVideoJob: {
+        status: { type: String, enum: ['IDLE', 'RENDERING', 'READY', 'FAILED'], default: 'IDLE' },
+        videoUrl: { type: String, default: '' },
+        providerUsed: { type: String, default: '' },
+        errorMessage: { type: String, default: '' },
+        updatedAt: { type: Date, default: null }
+    },
 
     // Raw user input (story text, translator target lang, etc.)
     inputText: { type: String, default: '' },

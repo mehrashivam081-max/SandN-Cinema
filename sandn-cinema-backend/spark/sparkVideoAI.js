@@ -106,4 +106,53 @@ const animateAllScenes = async (projectId, { force = false } = {}, req) => {
     }
 };
 
-module.exports = { animateScene, animateAllScenes, i2vModels };
+const cinemaModels = () => {
+    const env = String(process.env.FAL_CINEMA_MODELS || '').split(',').map(s => s.trim()).filter(Boolean);
+    return env.length ? env : ['fal-ai/kling-video/v2.1/master/text-to-video'];
+};
+
+/**
+ * Phase 5B — 15-second cinema master render (PRO_PAID + FAL_KEY only).
+ * Text-to-video from project.masterDirectorPrompt; saves MP4 to S3
+ * spark/cinema/ and atomically updates project.cinemaVideoJob.
+ * Never throws — failures land in cinemaVideoJob.errorMessage.
+ */
+const generateCinemaScene = async (projectId, req) => {
+    const setJob = (fields) =>
+        SparkProject.findByIdAndUpdate(projectId, { $set: { 'cinemaVideoJob.status': fields.status, 'cinemaVideoJob.videoUrl': fields.videoUrl ?? '', 'cinemaVideoJob.providerUsed': fields.providerUsed || '', 'cinemaVideoJob.errorMessage': fields.errorMessage || '', 'cinemaVideoJob.updatedAt': new Date() } });
+
+    const project = await SparkProject.findById(projectId);
+    if (!project) return { ok: false, error: 'Project not found' };
+    const prompt = String(project.masterDirectorPrompt || '').trim();
+    if (!prompt) {
+        await setJob({ status: 'FAILED', errorMessage: 'No master director prompt — craft one first.' });
+        return { ok: false, error: 'No master director prompt' };
+    }
+    const cfg = project.cinemaConfig || {};
+    const duration = Math.min(30, Math.max(5, Number(cfg.durationSec) || 15));
+
+    await setJob({ status: 'RENDERING' });
+    const errors = [];
+    for (const modelId of cinemaModels()) {
+        try {
+            const body = { prompt: prompt.slice(0, 2500), duration: String(duration), aspect_ratio: '9:16' };
+            const data = await falQueueRun(modelId, body, { timeoutMs: 600000, pollMs: 5000 });
+            const videoUrl = extractMediaUrl(data);
+            if (!videoUrl) throw new Error(`${modelId}: no video URL in response`);
+            const res = await axios.get(videoUrl, { responseType: 'arraybuffer', timeout: 300000, maxContentLength: 300 * 1024 * 1024 });
+            const buf = Buffer.from(res.data || []);
+            if (buf.length < 20000) throw new Error(`${modelId}: downloaded video failed validation (${buf.length} bytes)`);
+            const saved = await saveBuffer(buf, { folder: 'spark/cinema', ext: 'mp4', contentType: 'video/mp4', req, filename: `cinema-${projectId}` });
+            await setJob({ status: 'READY', videoUrl: saved.url, providerUsed: modelId });
+            console.log(`🎬 Spark CINEMA READY — ${projectId} via ${modelId}`);
+            return { ok: true, videoUrl: saved.url, providerUsed: modelId };
+        } catch (e) {
+            errors.push(`${modelId}: ${e.message}`);
+            console.warn(`⚠️ Spark cinema ${modelId} failed:`, e.message);
+        }
+    }
+    await setJob({ status: 'FAILED', errorMessage: errors.join(' | ').slice(0, 800) });
+    return { ok: false, error: errors.join(' | ') };
+};
+
+module.exports = { animateScene, animateAllScenes, generateCinemaScene, i2vModels, cinemaModels };

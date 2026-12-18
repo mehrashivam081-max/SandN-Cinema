@@ -4,13 +4,14 @@ const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const SparkProject = require('./sparkModels');
 const SparkBrandAsset = SparkProject.SparkBrandAsset;
-const { runSparkPipeline, extractCastFromScenes, normalizeCharacters } = require('./sparkAiRouter');
+const { runSparkPipeline, extractCastFromScenes, normalizeCharacters, craftMasterDirectorPrompt } = require('./sparkAiRouter');
+const { attachBlueprints } = require('./sparkToolAdvisor');
 const { getProviderStatus } = require('./sparkProviders');
 const { saveBuffer, transcribeAudio, NEURAL_VOICES, voicePreview } = require('./sparkMedia');
 const { renderSceneAssets, renderVoicesAll, cancelRender, isRenderCancelled, clearRenderCancel } = require('./sparkRender');
 const { translateSparkVideo, TARGET_LANGUAGES } = require('./sparkTranslator');
 const { renderReelExport, exportDubbedMp4, cancelExport } = require('./sparkVideoEngine');
-const { animateScene, animateAllScenes } = require('./sparkVideoAI');
+const { animateScene, animateAllScenes, generateCinemaScene } = require('./sparkVideoAI');
 const { falKeys } = require('./sparkFal');
 
 // ==========================================
@@ -80,6 +81,18 @@ router.get('/projects', async (req, res) => {
     } catch (e) {
         console.error('Spark list error:', e.message);
         res.status(500).json({ success: false, message: 'Failed to load Spark projects.' });
+    }
+});
+
+// GET /api/spark/projects/:id — single project + computed scene blueprints (Phase 5B, ₹0)
+router.get('/projects/:id', async (req, res) => {
+    try {
+        const project = await SparkProject.findById(req.params.id).lean();
+        if (!project || project.status === 'DELETED') return res.json({ success: false, message: 'Project not found.' });
+        res.json({ success: true, data: attachBlueprints(project) });
+    } catch (e) {
+        console.error('Spark get error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to load project.' });
     }
 });
 
@@ -184,6 +197,7 @@ const sanitizeSceneQueue = (sceneQueue) => (Array.isArray(sceneQueue) ? sceneQue
     audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
     audioDurationSec: Number(s.audioDurationSec) || 0,
     syncedCastVersion: Number(s.syncedCastVersion) || 0,
+    externalAssetSource: s.externalAssetSource === true || s.externalAssetSource === 'true',
     audioUrl: cleanStr(s.audioUrl, 1000),
     errorMessage: cleanStr(s.errorMessage, 1000),
     providerUsed: cleanStr(s.providerUsed, 200),
@@ -262,8 +276,9 @@ router.post('/projects/:id/duplicate', async (req, res) => {
         clone.approvedOptionId = '';
         clone.lastProviders = {};
         clone.translation = {};
+        clone.cinemaVideoJob = { status: 'IDLE', videoUrl: '', providerUsed: '', errorMessage: '', updatedAt: null };
         clone.sceneQueue = sanitizeSceneQueue((src.sceneQueue || []).map(s => ({
-            ...s, status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '', motionPrompt: '', audioUrl: '', errorMessage: '', providerUsed: ''
+            ...s, status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '', videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '', motionPrompt: '', audioUrl: '', errorMessage: '', providerUsed: '', externalAssetSource: false
         })));
 
         const created = await SparkProject.create(clone);
@@ -325,6 +340,7 @@ router.put('/projects/:id/approve', async (req, res) => {
                 audioProviderUsed: cleanStr(s.audioProviderUsed, 200),
                 audioDurationSec: Number(s.audioDurationSec) || 0,
                 syncedCastVersion: Number(s.syncedCastVersion) || 0,
+                externalAssetSource: s.externalAssetSource === true || s.externalAssetSource === 'true',
                 audioUrl: cleanStr(s.audioUrl, 1000),
                 errorMessage: cleanStr(s.errorMessage, 1000),
                 providerUsed: cleanStr(s.providerUsed, 200),
@@ -350,6 +366,7 @@ router.put('/projects/:id/approve', async (req, res) => {
                 motionPrompt: '',
                 characterKeys: Array.isArray(s.characterKeys) ? s.characterKeys.slice(0, 6) : [],
                 syncedCastVersion: 0,
+                externalAssetSource: false,
                 audioUrl: '',
                 errorMessage: '',
                 providerUsed: ''
@@ -366,7 +383,8 @@ router.put('/projects/:id/approve', async (req, res) => {
                     status: 'pending', assetUrl: '', imageUrl: '', videoClipUrl: '',
                     videoProviderUsed: '', videoStatus: 'IDLE', videoErrorMessage: '',
                     providerUsed: '', audioProviderUsed: '', visualTier: '', audioTier: '',
-                    audioDurationSec: 0, audioUrl: '', errorMessage: '', syncedCastVersion: 0
+                    audioDurationSec: 0, audioUrl: '', errorMessage: '', syncedCastVersion: 0,
+                    externalAssetSource: false
                 };
             });
         }
@@ -603,9 +621,11 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-image', sparkUpload.any(), 
         if (!file?.buffer) return res.json({ success: false, message: 'Image file is required (field: file).' });
         if (!String(file.mimetype || '').startsWith('image/')) return res.json({ success: false, message: 'Only image files are allowed.' });
         const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: imageExt(file.mimetype), contentType: file.mimetype, req, filename: file.originalname });
+        const externalSource = req.body?.externalSource === 'true' || req.body?.externalSource === true || req.query?.externalSource === 'true';
         scene.imageUrl = saved.url;
-        scene.providerUsed = 'custom-upload';
+        scene.providerUsed = externalSource ? 'external-tool-upload' : 'custom-upload';
         scene.visualTier = 'MANUAL';
+        scene.externalAssetSource = externalSource;
         scene.errorMessage = '';
         if (scene.audioUrl) scene.status = 'ready';
         await persistScene(project._id, idx, scene);
@@ -708,9 +728,11 @@ router.post('/projects/:id/scenes/:sceneIndex/upload-clip', sparkUpload.any(), a
         }
         const vExt = /webm/.test(mime + name) ? 'webm' : /quicktime|mov/.test(mime + name) ? 'mov' : 'mp4';
         const saved = await saveBuffer(file.buffer, { folder: 'spark/scenes', ext: vExt, contentType: mime || 'video/mp4', req, filename: file.originalname });
+        const externalSource = req.body?.externalSource === 'true' || req.body?.externalSource === true || req.query?.externalSource === 'true';
         scene.videoClipUrl = saved.url;
-        scene.providerUsed = 'video-clip-upload';
+        scene.providerUsed = externalSource ? 'external-tool-clip' : 'video-clip-upload';
         scene.visualTier = 'MANUAL';
+        scene.externalAssetSource = externalSource;
         scene.errorMessage = '';
         if (scene.audioUrl || scene.imageUrl) scene.status = 'ready';
         await persistScene(project._id, idx, scene);
@@ -1006,6 +1028,86 @@ router.post('/projects/:id/animate-all', async (req, res) => {
     } catch (e) {
         console.error('Spark animate-all start error:', e.message);
         res.status(500).json({ success: false, message: `Failed to start animate-all: ${e.message}` });
+    }
+});
+
+// ---------- Phase 5B: Cinema Master Director prompt + Pro cinema render ----------
+
+const CINEMA_FILM_LOOKS = ['35mm Film', 'Anamorphic Cinema', 'Commercial 4K', 'Handheld Natural'];
+const CINEMA_LANGUAGES = ['Hinglish (Indian)', 'Hindi', 'Indian English', 'American English'];
+const sanitizeCinemaConfig = (cfg = {}, fallback = {}) => ({
+    durationSec: [10, 15].includes(Number(cfg.durationSec)) ? Number(cfg.durationSec) : (Number(fallback.durationSec) || 15),
+    filmLook: CINEMA_FILM_LOOKS.includes(cfg.filmLook) ? cfg.filmLook : (CINEMA_FILM_LOOKS.includes(fallback.filmLook) ? fallback.filmLook : '35mm Film'),
+    languageAccent: CINEMA_LANGUAGES.includes(cfg.languageAccent) ? cfg.languageAccent : (CINEMA_LANGUAGES.includes(fallback.languageAccent) ? fallback.languageAccent : 'Hinglish (Indian)')
+});
+
+// POST /api/spark/projects/:id/director-prompt — craft/refresh master prompt (FREE on Eco)
+router.post('/projects/:id/director-prompt', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const cfg = sanitizeCinemaConfig(req.body?.cinemaConfig || {}, project.cinemaConfig || {});
+        const tier = project.tier === 'PRO_PAID' ? 'PRO_PAID' : 'ECO_FREE';
+        const { prompt, provider } = await craftMasterDirectorPrompt(project, cfg, tier);
+        if (!prompt) return res.json({ success: false, message: 'Director AI returned an empty prompt — try again.' });
+        const updated = await SparkProject.findByIdAndUpdate(project._id, {
+            $set: {
+                masterDirectorPrompt: prompt,
+                cinemaConfig: cfg,
+                directorPromptCastVersion: Number(project.castVersion) || 1
+            }
+        }, { new: true });
+        res.json({ success: true, message: `Director prompt crafted via ${provider}.`, data: updated });
+    } catch (e) {
+        console.error('Spark director-prompt error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to craft director prompt: ${e.message}` });
+    }
+});
+
+// PUT /api/spark/projects/:id/director-prompt — save manual edits to prompt + config
+router.put('/projects/:id/director-prompt', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        const $set = {};
+        if (req.body?.masterDirectorPrompt !== undefined) {
+            const p = cleanStr(req.body.masterDirectorPrompt, 8000);
+            if (!p) return res.json({ success: false, message: 'Prompt cannot be empty.' });
+            $set.masterDirectorPrompt = p;
+            $set.directorPromptCastVersion = Number(project.castVersion) || 1;
+        }
+        if (req.body?.cinemaConfig && typeof req.body.cinemaConfig === 'object') {
+            $set.cinemaConfig = sanitizeCinemaConfig(req.body.cinemaConfig, project.cinemaConfig || {});
+        }
+        if (!Object.keys($set).length) return res.json({ success: false, message: 'Nothing to update.' });
+        const updated = await SparkProject.findByIdAndUpdate(project._id, { $set }, { new: true });
+        res.json({ success: true, message: 'Director prompt saved.', data: updated });
+    } catch (e) {
+        console.error('Spark director-prompt save error:', e.message);
+        res.status(500).json({ success: false, message: 'Failed to save director prompt.' });
+    }
+});
+
+// POST /api/spark/projects/:id/generate-cinema — Pro-only 15s cinema render (202 + poll cinemaVideoJob)
+router.post('/projects/:id/generate-cinema', async (req, res) => {
+    try {
+        const project = await findProjectOr404(req, res); if (!project) return;
+        if (project.tier !== 'PRO_PAID') {
+            return res.status(403).json({ success: false, message: 'Cinema video render requires Paid (Pro) mode.' });
+        }
+        if (!falKeys().length) {
+            return res.status(403).json({ success: false, message: 'Fal.ai cinema is not configured on the server (FAL_KEY missing).' });
+        }
+        if (!String(project.masterDirectorPrompt || '').trim()) {
+            return res.json({ success: false, message: 'Craft a Master Director Prompt first.' });
+        }
+        if (project.cinemaVideoJob?.status === 'RENDERING') {
+            return res.json({ success: false, message: 'Cinema video is already rendering.' });
+        }
+        await SparkProject.findByIdAndUpdate(project._id, { $set: { 'cinemaVideoJob.status': 'RENDERING', 'cinemaVideoJob.errorMessage': '', 'cinemaVideoJob.updatedAt': new Date() } });
+        setImmediate(() => generateCinemaScene(project._id, req).catch(e => console.error('Spark cinema error:', e.message)));
+        res.status(202).json({ success: true, message: 'Cinema render started — polling cinemaVideoJob.', data: project });
+    } catch (e) {
+        console.error('Spark generate-cinema error:', e.message);
+        res.status(500).json({ success: false, message: `Failed to start cinema render: ${e.message}` });
     }
 });
 

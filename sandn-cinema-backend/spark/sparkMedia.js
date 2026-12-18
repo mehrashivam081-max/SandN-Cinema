@@ -855,6 +855,7 @@ module.exports = {
     generateSceneAudio,
     voicePreview,
     buildVisualPrompt,
+    sceneCast,
     hasS3,
     NEURAL_VOICES,
     resolveVoice,

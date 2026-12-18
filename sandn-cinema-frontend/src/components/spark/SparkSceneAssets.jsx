@@ -4,6 +4,8 @@ import SparkVoicePicker from './SparkVoicePicker';
 import SparkBrandAssetsModal from './SparkBrandAssetsModal';
 import SparkCastPanel from './SparkCastPanel';
 import SparkExportPanel from './SparkExportPanel';
+import SparkSceneExternalGuide from './SparkSceneExternalGuide';
+import SparkDirectorPromptBox from './SparkDirectorPromptBox';
 import { sparkToast } from './SparkToast';
 
 // ==========================================
@@ -41,6 +43,7 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
     const [draft, setDraft] = useState(null);
     const [previewIdx, setPreviewIdx] = useState(null); // null = player closed
     const [playing, setPlaying] = useState(false);
+    const [blueprints, setBlueprints] = useState([]);   // Phase 5B — computed per-scene prompts/tools
     const imageInputRef = useRef(null);
     const clipInputRef = useRef(null);
     const audioRef = useRef(null);
@@ -154,12 +157,13 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         } catch (e) { flash(e.response?.data?.message || 'Voice render failed', true); }
     });
 
-    const uploadSceneClip = (idx, file) => {
+    const uploadSceneClip = (idx, file, external = false) => {
         if (!file) return;
         withBusy(`clip-${idx}`, 'clip', async () => {
             try {
                 const fd = new FormData();
                 fd.append('file', file);
+                if (external) fd.append('externalSource', 'true');
                 const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/upload-clip`, fd, { headers: { ...auth(), 'Content-Type': 'multipart/form-data' } });
                 if (res.data.success) { flash(`✅ Scene ${idx + 1} video clip uploaded`); sparkToast('🎬 Scene clip uploaded', 'success'); await onChanged?.(); }
                 else flash(res.data.message || 'Clip upload failed', true);
@@ -167,12 +171,13 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
         });
     };
 
-    const uploadSceneImage = (idx, file) => {
+    const uploadSceneImage = (idx, file, external = false) => {
         if (!file) return;
         withBusy(`up-${idx}`, 'upload', async () => {
             try {
                 const fd = new FormData();
                 fd.append('file', file);
+                if (external) fd.append('externalSource', 'true');
                 const res = await axios.post(`${sparkBase}/projects/${project._id}/scenes/${idx}/upload-image`, fd, { headers: { ...auth(), 'Content-Type': 'multipart/form-data' } });
                 if (res.data.success) { flash(`✅ Scene ${idx + 1} image uploaded`); sparkToast('🖼️ Scene image uploaded', 'success'); await onChanged?.(); }
                 else flash(res.data.message || 'Image upload failed', true);
@@ -239,6 +244,17 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
             } else sparkToast(res.data.message || 'Animate all failed', 'error');
         } catch (e) { sparkToast(e.response?.data?.message || 'Animate all failed', 'error'); }
     };
+
+    // Phase 5B — fetch computed scene blueprints (₹0, deterministic) once per project refresh.
+    useEffect(() => {
+        if (!project?._id || !scenes.length) { setBlueprints([]); return; }
+        let alive = true;
+        axios.get(`${sparkBase}/projects/${project._id}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+            .then(res => { if (alive && res.data?.data?.sceneBlueprints) setBlueprints(res.data.data.sceneBlueprints); })
+            .catch(() => {});
+        return () => { alive = false; }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [project?._id, project?.updatedAt, scenes.length]);
 
     // Poll project while any animation is in flight; settle statuses as they land.
     useEffect(() => {
@@ -451,6 +467,11 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                 <p style={{ color: '#777', fontSize: '10px', margin: '6px 0 0' }}>Voice settings apply to newly rendered voiceovers (Edge Neural voices — free & studio-quality).</p>
             </div>
             )}
+
+            {/* ===== Phase 5B: Cinema Master Director prompt box ===== */}
+            {showScenes && (
+                <SparkDirectorPromptBox project={project} sparkBase={sparkBase} getToken={getToken} locked={locked} onChanged={onChanged} setActiveJob={setActiveJob} />
+            )}
             {showScenes && message && <div style={{ marginTop: '10px', color: GOLD, fontSize: '12px', fontWeight: 'bold' }}>{message}</div>}
 
             {/* ===== Scene cards grid ===== */}
@@ -547,6 +568,19 @@ const SparkSceneAssets = ({ project, sparkBase, getToken, onChanged, onBusyChang
                                         <span className="spark-pill spark-pill-warn" title="This scene asks for screen/UI content — AI images garble text; a real clip renders cleaner">⚠ UI/Screen scene — Real 🎬 Clip recommended</span>
                                     )}
                                 </div>
+
+                                {/* ===== Phase 5B: per-scene 3rd-party guide (tool rec + 4-part workflow) ===== */}
+                                <SparkSceneExternalGuide
+                                    scene={s}
+                                    sceneIndex={i}
+                                    blueprint={blueprints[i]}
+                                    sparkBase={sparkBase}
+                                    getToken={getToken}
+                                    locked={locked}
+                                    onChanged={onChanged}
+                                    onUploadExternalImage={(idx, file) => uploadSceneImage(idx, file, true)}
+                                    onUploadExternalClip={(idx, file) => uploadSceneClip(idx, file, true)}
+                                />
                                 {s.onScreenText && <div style={{ color: '#bbb', fontSize: '11px', lineHeight: 1.4, maxHeight: '42px', overflow: 'hidden' }}>{s.onScreenText}</div>}
                                 {(s.errorMessage || s.videoErrorMessage) && (
                                     <div>

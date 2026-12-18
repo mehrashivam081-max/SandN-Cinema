@@ -89,3 +89,76 @@
     padding: 8px 10px;
     margin-top: 8px;
 }
+
+/* ---------- Phase 5B — 3rd-party guided mode + cinema director ---------- */
+
+/* 4-part guide step tabs */
+.spark-guide-step {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.03);
+    color: #999; font-size: 10.5px; font-weight: bold;
+    cursor: pointer; transition: all 0.12s ease;
+}
+.spark-guide-step:hover { border-color: rgba(212, 175, 55, 0.5); color: #ddd; }
+.spark-guide-step.spark-guide-active {
+    color: #f5d97a; border-color: rgba(212, 175, 55, 0.6);
+    background: rgba(212, 175, 55, 0.1);
+}
+.spark-guide-step.spark-guide-done { color: #7ee2a8; border-color: rgba(126, 226, 168, 0.35); }
+
+/* External tool recommendation pill + badge */
+.spark-tool-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; border-radius: 11px;
+    font-size: 10.5px; font-weight: bold; cursor: help;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.05); color: #ccc;
+    transition: all 0.12s ease;
+}
+.spark-tool-pill:hover { transform: translateY(-1px); filter: brightness(1.15); }
+.spark-tool-pill.spark-hl-eco    { color: #7ee2a8; border-color: rgba(126, 226, 168, 0.4); background: rgba(126, 226, 168, 0.09); }
+.spark-tool-pill.spark-hl-cast   { color: #c9a7ff; border-color: rgba(201, 167, 255, 0.4); background: rgba(201, 167, 255, 0.09); }
+.spark-tool-pill.spark-hl-pro    { color: #f5d97a; border-color: rgba(245, 217, 122, 0.4); background: rgba(212, 175, 55, 0.1); }
+.spark-tool-pill.spark-hl-warn   { color: #f1c40f; border-color: rgba(241, 196, 15, 0.45); background: rgba(241, 196, 15, 0.09); }
+.spark-external-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 10px;
+    font-size: 9.5px; font-weight: bold;
+    color: #c9a7ff; border: 1px solid rgba(201, 167, 255, 0.45);
+    background: rgba(201, 167, 255, 0.1);
+}
+
+/* Prompt code/copy blocks */
+.spark-prompt-block {
+    background: #0B0B0E; border: 1px solid rgba(212, 175, 55, 0.25);
+    border-radius: 8px; padding: 10px 12px;
+    font-size: 11px; line-height: 1.55; color: #e8e0c8;
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 220px; overflow-y: auto;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+}
+.spark-tool-chip {
+    display: inline-flex; align-items: center;
+    padding: 3px 9px; border-radius: 9px;
+    font-size: 10px; font-weight: bold;
+    color: #9adcff; border: 1px solid rgba(126, 200, 255, 0.35);
+    background: rgba(126, 200, 255, 0.07);
+}
+.spark-guide-confirm {
+    border: 1px solid rgba(126, 226, 168, 0.5); border-radius: 9px;
+    background: rgba(126, 226, 168, 0.1); color: #7ee2a8;
+    padding: 9px 12px; font-size: 11.5px; font-weight: bold;
+}
+
+/* Cinema director card — distinct gold/cinema treatment */
+.spark-cinema-card {
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    background: linear-gradient(160deg, rgba(212, 175, 55, 0.07), rgba(18, 18, 22, 0.9) 55%);
+    border-radius: 14px; padding: 14px 16px;
+}
+.spark-cinema-card .spark-prompt-block {
+    border-color: rgba(212, 175, 55, 0.35);
+    color: #f0e6c8;
+}
